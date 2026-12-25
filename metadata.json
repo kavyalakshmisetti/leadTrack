@@ -1,0 +1,6 @@
+{
+  "name": "LeadTrack",
+  "description": "Smart lead management, follow-up tracking, and monthly IST target analytics platform for field sales teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
