@@ -126,4 +126,4 @@ npm run test:rls
 2. **DO-A Isolation, Pace & Archive (45s)**: Switch to **DO-A**. Confirm DO-B leads and security logs are invisible. Open **Targets & Pace** to show behind-pace agents first. Archive a lead with a reason, confirm it disappears from active counts while remaining readable under **Show archived only**, then restore it.
 3. **Agent Field Mobile Flow at 360px (55s)**: Resize to **360px**, switch to **Agent A1**. Open **Today** ranked queue (tap-to-call `tel:` button). Open a lead's **Activity Story** timeline. Open the mobile drawer to show the **Install App** button. Go **Offline**, save a lead (gets RFC-4122 UUID v4), inspect **Offline Queue**, trigger logout to show the unsynced warning, then reconnect to show exactly-once sync & duplicate conflict handling.
 4. **Proof of Security (30s)**: Show `supabase/migrations/0002_rls_policies.sql`, `0004_security_audit_log.sql`, `api/admin/users.ts`, and run `npm run test:rls` on a live Supabase environment.
-https://lead-track-ykd5.vercel.app/
+
