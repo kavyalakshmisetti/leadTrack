@@ -3,7 +3,7 @@ import { Download, Plus, Search, Phone, SlidersHorizontal, X } from 'lucide-reac
 import type { Profile } from '../types/database';
 import type { AppSnapshot, EnrichedLead, LeadFilters } from '../types/domain';
 import { buildLeadsCsv, downloadCsv } from '../lib/csv';
-import { formatINR, formatISTDate, getTodayIST, isTimestampInISTMonth } from '../lib/ist';
+import { formatINR, formatISTDate, getTodayIST, isTimestampInISTMonth, toISTDateString } from '../lib/ist';
 import { useToast } from '../hooks/useToast';
 import { Button, EmptyState, inputClass, Panel } from '../components/ui/Primitives';
 
@@ -12,12 +12,19 @@ export function filterLeads(leads: EnrichedLead[], filters: LeadFilters): Enrich
   const todayIST = getTodayIST();
 
   return leads.filter((l) => {
+    if (filters.showArchived) {
+      if (!l.archived_at) return false;
+    } else if (l.archived_at) {
+      return false;
+    }
     if (q) {
       const hay = `${l.lead_code} ${l.customer_name} ${l.mobile_number} ${l.area} ${l.occupation} ${l.agentName} ${l.productName}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (filters.dateFrom && l.created_at.slice(0, 10) < filters.dateFrom) return false;
-    if (filters.dateTo && l.created_at.slice(0, 10) > filters.dateTo) return false;
+    const createdDateIST = toISTDateString(l.created_at);
+    if ((filters.dateFrom || filters.dateTo) && !createdDateIST) return false;
+    if (filters.dateFrom && createdDateIST < filters.dateFrom) return false;
+    if (filters.dateTo && createdDateIST > filters.dateTo) return false;
     if (filters.doId && l.team_owner_id !== filters.doId) return false;
     if (filters.agentId && l.assigned_agent_id !== filters.agentId) return false;
     if (filters.stageId && l.current_stage_id !== filters.stageId) return false;
@@ -25,10 +32,10 @@ export function filterLeads(leads: EnrichedLead[], filters: LeadFilters): Enrich
     if (filters.productId && l.product_id !== filters.productId) return false;
     if (filters.sourceId && l.source_id !== filters.sourceId) return false;
     if (filters.area && l.area.toLowerCase() !== filters.area.toLowerCase()) return false;
-    if (filters.onlyStale && !l.isStale) return false;
-    if (filters.onlyFollowupToday && !(l.stageCategory === 'open' && l.next_followup_date === todayIST)) return false;
-    if (filters.onlyOverdueFollowup && !(l.stageCategory === 'open' && l.next_followup_date && l.next_followup_date < todayIST)) return false;
-    if (filters.onlyMonthIssued && !(l.stageCategory === 'won' && isTimestampInISTMonth(l.policy_issued_at, filters.onlyMonthIssued))) return false;
+    if (filters.onlyStale && (Boolean(l.archived_at) || !l.isStale)) return false;
+    if (filters.onlyFollowupToday && !(l.stageCategory === 'open' && !l.archived_at && l.next_followup_date === todayIST)) return false;
+    if (filters.onlyOverdueFollowup && !(l.stageCategory === 'open' && !l.archived_at && l.next_followup_date && l.next_followup_date < todayIST)) return false;
+    if (filters.onlyMonthIssued && !(l.stageCategory === 'won' && !l.archived_at && isTimestampInISTMonth(l.policy_issued_at, filters.onlyMonthIssued))) return false;
     return true;
   });
 }
@@ -47,13 +54,19 @@ export const LeadsPage: React.FC<{
   const { showToast } = useToast();
   const [showFilters, setShowFilters] = useState(false);
 
+  const canManageArchive = viewer.role === 'master_admin' || viewer.role === 'do';
+  const archivedCount = useMemo(() => enrichedLeads.filter((l) => Boolean(l.archived_at)).length, [enrichedLeads]);
+  const activeCount = enrichedLeads.length - archivedCount;
   const filtered = useMemo(() => filterLeads(enrichedLeads, filters), [enrichedLeads, filters]);
   const totalExpected = filtered.reduce((s, l) => s + l.expected_annual_premium, 0);
   const totalActual = filtered.reduce((s, l) => s + (l.actual_annual_premium ?? 0), 0);
 
   const areas = useMemo(
-    () => [...new Set(enrichedLeads.map((l) => l.area))].sort((a, b) => a.localeCompare(b)),
-    [enrichedLeads]
+    () =>
+      [...new Set(enrichedLeads.filter((l) => Boolean(l.archived_at) === filters.showArchived).map((l) => l.area))].sort((a, b) =>
+        a.localeCompare(b)
+      ),
+    [enrichedLeads, filters.showArchived]
   );
   const doOptions = snapshot.profiles.filter((p) => p.role === 'do' || (viewer.role === 'master_admin' && p.role === 'master_admin'));
   const agentOptions = snapshot.profiles.filter((p) => p.role === 'agent');
@@ -63,6 +76,7 @@ export const LeadsPage: React.FC<{
     filters.stageCategory, filters.productId, filters.sourceId, filters.area,
     filters.onlyStale ? '1' : '', filters.onlyFollowupToday ? '1' : '',
     filters.onlyOverdueFollowup ? '1' : '', filters.onlyMonthIssued,
+    filters.showArchived ? '1' : '',
   ].filter(Boolean).length;
 
   const handleExportCsv = () => {
@@ -71,7 +85,7 @@ export const LeadsPage: React.FC<{
       return;
     }
     const csv = buildLeadsCsv(filtered);
-    downloadCsv(`leadtrack-leads-${getTodayIST()}.csv`, csv);
+    downloadCsv(`leadtrack-${filters.showArchived ? 'archived-' : ''}leads-${getTodayIST()}.csv`, csv);
     showToast(`Exported ${filtered.length} matching lead(s) to CSV.`, 'success');
   };
 
@@ -80,10 +94,10 @@ export const LeadsPage: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#0F172A] tracking-tight">
-            {titleOverride || 'Customer Leads'}
+            {filters.showArchived ? 'Archived Leads' : (titleOverride || 'Customer Leads')}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-            Showing <strong>{filtered.length}</strong> of {enrichedLeads.length} · Expected {formatINR(totalExpected)} · Actual Issued {formatINR(totalActual)}
+            Showing <strong>{filtered.length}</strong> of {filters.showArchived ? archivedCount : activeCount} · Expected {formatINR(totalExpected)} · Actual Issued {formatINR(totalActual)}
           </p>
         </div>
 
@@ -176,9 +190,27 @@ export const LeadsPage: React.FC<{
             <input type="date" value={filters.dateTo} onChange={(e) => onFiltersChange({ ...filters, dateTo: e.target.value })} className={inputClass} aria-label="Created to date" />
 
             <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input type="checkbox" checked={filters.onlyStale} onChange={(e) => onFiltersChange({ ...filters, onlyStale: e.target.checked })} className="h-4 w-4 accent-emerald-600" />
+              <input type="checkbox" checked={filters.onlyStale} onChange={(e) => onFiltersChange({ ...filters, onlyStale: e.target.checked, showArchived: false })} className="h-4 w-4 accent-emerald-600" />
               Stale only (14+ days idle)
             </label>
+
+            {canManageArchive && (
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={filters.showArchived}
+                  onChange={(e) =>
+                    onFiltersChange({
+                      ...filters,
+                      showArchived: e.target.checked,
+                      onlyStale: e.target.checked ? false : filters.onlyStale,
+                    })
+                  }
+                  className="h-4 w-4 accent-emerald-600"
+                />
+                Show archived only ({archivedCount})
+              </label>
+            )}
           </div>
         )}
       </Panel>
@@ -202,7 +234,10 @@ export const LeadsPage: React.FC<{
               >
                 <div className="flex items-start justify-between gap-2">
                   <button type="button" onClick={() => onSelectLead(lead)} className="text-left min-w-0 flex-1 cursor-pointer">
-                    <div className="text-sm font-semibold text-[#0F172A] truncate">{lead.customer_name}</div>
+                    <div className="text-sm font-semibold text-[#0F172A] truncate">
+                      {lead.customer_name}
+                      {lead.archived_at && <span className="ml-2 text-[10px] font-bold uppercase text-amber-800">Archived</span>}
+                    </div>
                     <div className="text-xs text-slate-500 mt-0.5 truncate">
                       {lead.stageName} · {lead.area} · {lead.productName}
                     </div>
@@ -259,7 +294,10 @@ export const LeadsPage: React.FC<{
                       className="hover:bg-slate-50 cursor-pointer transition-colors"
                     >
                       <td className="py-2.5 px-4">
-                        <div className="font-semibold text-[#0F172A]">{lead.customer_name}</div>
+                        <div className="font-semibold text-[#0F172A]">
+                          {lead.customer_name}
+                          {lead.archived_at && <span className="ml-2 text-[10px] font-bold uppercase text-amber-800">Archived</span>}
+                        </div>
                         <div className="text-xs text-slate-500">{lead.lead_code} · {lead.area}</div>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-xs tabular-nums text-slate-700">{lead.mobile_number}</td>

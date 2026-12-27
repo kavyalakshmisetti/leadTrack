@@ -71,6 +71,9 @@ export interface Lead {
   initial_notes: string;
   next_followup_date: string | null;
   last_activity_at: string;
+  archived_at: string | null;
+  archived_by: string | null;
+  archive_reason: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -156,3 +159,50 @@ export interface LeadReassignmentHistory {
   reason: string;
   reassigned_at: string;
 }
+
+export type SecurityEventType =
+  | 'auth_sign_in'
+  | 'auth_sign_out'
+  | 'auth_failed'
+  | 'user_created'
+  | 'user_deactivated'
+  | 'user_reactivated'
+  | 'user_team_changed'
+  | 'user_role_changed'
+  | 'lead_archived'
+  | 'lead_restored'
+  | 'lead_reassigned'
+  | 'meeting_status_changed'
+  | 'target_updated'
+  | 'stage_updated'
+  | 'product_updated'
+  | 'source_updated'
+  | 'access_denied';
+
+export type SecuritySeverity = 'info' | 'warning' | 'critical';
+
+export type SecurityTargetType =
+  | 'user'
+  | 'lead'
+  | 'meeting'
+  | 'target'
+  | 'stage'
+  | 'product'
+  | 'source'
+  | 'session';
+
+export interface SecurityAuditLog {
+  id: string;
+  event_type: SecurityEventType;
+  severity: SecuritySeverity;
+  actor_id: string | null;
+  actor_name: string;
+  actor_role: string | null;
+  team_owner_id: string | null;
+  target_type: SecurityTargetType;
+  target_id: string | null;
+  summary: string;
+  details: Record<string, string | number | boolean | null>;
+  created_at: string;
+}
+

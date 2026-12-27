@@ -81,7 +81,7 @@ AS $$
       AND (
         is_master_admin()
         OR (current_user_role() = 'do' AND l.team_owner_id = auth.uid())
-        OR l.assigned_agent_id = auth.uid()
+        OR (l.assigned_agent_id = auth.uid() AND l.archived_at IS NULL)
       )
   );
 $$;
@@ -297,6 +297,29 @@ CREATE POLICY followups_insert ON lead_followups
 CREATE POLICY followups_update ON lead_followups
   FOR UPDATE USING (can_access_lead(lead_id))
   WITH CHECK (can_access_lead(lead_id));
+
+-- Prevent reassigning follow-up ownership or moving a follow-up to a different lead
+CREATE OR REPLACE FUNCTION guard_followup_immutable_keys()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.lead_id IS DISTINCT FROM OLD.lead_id OR NEW.agent_id IS DISTINCT FROM OLD.agent_id THEN
+    RAISE EXCEPTION 'Follow-up lead_id and agent_id cannot be changed after creation.';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_followup_keys ON lead_followups;
+CREATE TRIGGER trg_guard_followup_keys
+  BEFORE UPDATE ON lead_followups
+  FOR EACH ROW EXECUTE FUNCTION guard_followup_immutable_keys();
 
 -- 10. MEETINGS (Design rule #13: requester, chosen recipient, and Master Admin)
 CREATE POLICY meetings_select ON meetings

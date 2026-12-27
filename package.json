@@ -9,7 +9,11 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:rls": "tsx scripts/test-rls.ts"
+    "test:rls": "tsx scripts/test-rls.ts",
+    "test:phase-a": "esbuild scripts/test-phase-a.ts --bundle --platform=node --format=cjs --outfile=.phase-a.test.cjs --define:import.meta.env='{}' && node .phase-a.test.cjs; EXIT=$?; rm -f .phase-a.test.cjs; exit $EXIT",
+    "test:phase-b": "esbuild scripts/test-phase-b.ts --bundle --platform=node --format=cjs --outfile=.phase-b.test.cjs --define:import.meta.env='{}' && node .phase-b.test.cjs; EXIT=$?; rm -f .phase-b.test.cjs; exit $EXIT",
+    "test:phase-c": "esbuild scripts/test-phase-c.ts --bundle --platform=node --format=cjs --outfile=.phase-c.test.cjs --define:import.meta.env='{}' && node .phase-c.test.cjs; EXIT=$?; rm -f .phase-c.test.cjs; exit $EXIT",
+    "test:phase-d": "esbuild scripts/test-phase-d.ts --bundle --platform=node --format=cjs --outfile=.phase-d.test.cjs --define:import.meta.env='{}' && node .phase-d.test.cjs; EXIT=$?; rm -f .phase-d.test.cjs; exit $EXIT"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

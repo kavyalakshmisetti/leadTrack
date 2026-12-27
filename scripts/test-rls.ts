@@ -8,6 +8,9 @@
  *   TEST_AGENT_A1_EMAIL / TEST_AGENT_A1_PASSWORD
  *   TEST_AGENT_A2_EMAIL / TEST_AGENT_A2_PASSWORD
  *   TEST_AGENT_B1_EMAIL / TEST_AGENT_B1_PASSWORD
+ *
+ * Covers live PostgreSQL RLS / RPC enforcement for:
+ *   TC05, TC06, TC07, TC08, TC09, TC12, TC13, TC17, Soft Archive RPCs, and 0004 security_audit_log.
  */
 import 'dotenv/config';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -56,9 +59,9 @@ async function run() {
   const b1 = await login(process.env.TEST_AGENT_B1_EMAIL, process.env.TEST_AGENT_B1_PASSWORD);
 
   // Read each user's visible leads
-  const a1Leads = await a1.client.from('leads').select('id, assigned_agent_id, team_owner_id');
-  const a2Leads = await a2.client.from('leads').select('id, assigned_agent_id, team_owner_id');
-  const b1Leads = await b1.client.from('leads').select('id, assigned_agent_id, team_owner_id');
+  const a1Leads = await a1.client.from('leads').select('id, assigned_agent_id, team_owner_id, mobile_number');
+  const a2Leads = await a2.client.from('leads').select('id, assigned_agent_id, team_owner_id, mobile_number');
+  const b1Leads = await b1.client.from('leads').select('id, assigned_agent_id, team_owner_id, mobile_number');
   const doALeads = await doA.client.from('leads').select('id, assigned_agent_id, team_owner_id');
   const doBLeads = await doB.client.from('leads').select('id, assigned_agent_id, team_owner_id');
 
@@ -98,6 +101,27 @@ async function run() {
   const addProduct = await a1.client.from('products').insert({ name: 'Unauthorized Plan', code: 'HACK-1', category: 'Test' });
   record('TC09', 'Agent A1 blocked inserting catalog product', Boolean(addProduct.error), addProduct.error ? addProduct.error.message : 'ERROR: insert succeeded!');
 
+  // TC12: Privacy-safe duplicate mobile check never leaks private notes or premiums
+  const a2Mobile = a2Leads.data?.[0]?.mobile_number;
+  if (a2Mobile) {
+    const dupRes = await a1.client.rpc('check_team_duplicate_lead', { p_mobile: a2Mobile });
+    const payload = (dupRes.data || {}) as Record<string, unknown>;
+    const leaked =
+      'initial_notes' in payload ||
+      'actual_annual_premium' in payload ||
+      'expected_annual_premium' in payload ||
+      'occupation' in payload ||
+      'area' in payload;
+    record(
+      'TC12',
+      'Duplicate check reveals existence only (no private notes/premium)',
+      !dupRes.error && payload.exists === true && !leaked,
+      dupRes.error ? dupRes.error.message : leaked ? 'Private field leaked!' : `exists=${String(payload.exists)}, keys=${Object.keys(payload).join(',')}`
+    );
+  } else {
+    record('TC12', 'Duplicate check reveals existence only (no private notes/premium)', false, 'No mobile found for A2 in seed data');
+  }
+
   // TC13: Agent A1 attempts to directly mutate immutable stage history
   const stageMutate = await a1.client.from('lead_stage_history').insert({
     lead_id: a1Leads.data?.[0]?.id,
@@ -106,6 +130,73 @@ async function run() {
     reason: 'Tampered',
   });
   record('TC13', 'Direct INSERT into lead_stage_history blocked', Boolean(stageMutate.error), stageMutate.error ? stageMutate.error.message : 'ERROR: insert succeeded!');
+
+  // TC17: Meeting visibility isolation (Agent A1 cannot read Agent B1's meetings)
+  const b1Meetings = await b1.client.from('meetings').select('id, requested_by, requested_with');
+  const b1MeetingId = b1Meetings.data?.[0]?.id;
+  if (b1MeetingId) {
+    const crossMeeting = await a1.client.from('meetings').select('id').eq('id', b1MeetingId);
+    record('TC17', 'Agent A1 blocked reading Agent B1 meeting', (crossMeeting.data || []).length === 0, `Returned ${(crossMeeting.data || []).length} rows`);
+  } else {
+    record('TC17', 'Agent A1 blocked reading Agent B1 meeting', true, 'No B1 meetings present to cross-read');
+  }
+
+  // Soft Archive RPC isolation (Phase A)
+  const a1LeadId = a1Leads.data?.[0]?.id;
+  if (a1LeadId) {
+    const agentArchive = await a1.client.rpc('archive_lead', { p_lead_id: a1LeadId, p_reason: 'Unauthorized test' });
+    record('ARCHIVE', 'Agent A1 blocked from archiving own lead', Boolean(agentArchive.error), agentArchive.error ? agentArchive.error.message : 'ERROR: agent archived lead!');
+
+    const doBArchive = await doB.client.rpc('archive_lead', { p_lead_id: a1LeadId, p_reason: 'Cross-team test' });
+    record('ARCHIVE', 'DO-B blocked from archiving DO-A team lead', Boolean(doBArchive.error), doBArchive.error ? doBArchive.error.message : 'ERROR: cross-team archive succeeded!');
+  } else {
+    record('ARCHIVE', 'Soft archive RPC isolation checks', false, 'No lead found for A1 in seed data');
+  }
+
+  // Phase C Security Audit Log (0004) isolation & immutability
+  const agentLogs = await a1.client.from('security_audit_log').select('id');
+  record(
+    'AUDIT',
+    'Agent A1 receives zero security_audit_log rows',
+    !agentLogs.error && (agentLogs.data || []).length === 0,
+    agentLogs.error ? agentLogs.error.message : `Returned ${(agentLogs.data || []).length} rows`
+  );
+
+  const doALogs = await doA.client.from('security_audit_log').select('id, actor_id, team_owner_id');
+  const doALogLeak = (doALogs.data || []).some(
+    (row) => row.team_owner_id !== doA.userId && row.actor_id !== doA.userId
+  );
+  record(
+    'AUDIT',
+    'DO-A sees only own team / own security_audit_log rows',
+    !doALogs.error && !doALogLeak,
+    doALogs.error ? doALogs.error.message : doALogLeak ? 'Saw audit entry from another team!' : `All ${(doALogs.data || []).length} rows scoped cleanly`
+  );
+
+  const insertAudit = await doA.client.from('security_audit_log').insert({
+    event_type: 'auth_sign_in',
+    severity: 'info',
+    actor_id: doA.userId,
+    actor_name: 'Tamper',
+    actor_role: 'do',
+    team_owner_id: doA.userId,
+    target_type: 'session',
+    summary: 'Spoofed entry',
+    details: {},
+  });
+  record('AUDIT', 'Direct INSERT into security_audit_log blocked', Boolean(insertAudit.error), insertAudit.error ? insertAudit.error.message : 'ERROR: direct insert succeeded!');
+
+  const existingLogId = doALogs.data?.[0]?.id;
+  if (existingLogId) {
+    const deleteAudit = await doA.client.from('security_audit_log').delete().eq('id', existingLogId);
+    const verifyStillThere = await doA.client.from('security_audit_log').select('id').eq('id', existingLogId);
+    record(
+      'AUDIT',
+      'Direct DELETE from security_audit_log blocked',
+      Boolean(deleteAudit.error) || (verifyStillThere.data || []).length === 1,
+      deleteAudit.error ? deleteAudit.error.message : `Remaining rows=${(verifyStillThere.data || []).length}`
+    );
+  }
 
   // Summary
   const failed = results.filter((r) => !r.passed).length;

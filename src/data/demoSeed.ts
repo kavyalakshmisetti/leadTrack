@@ -149,7 +149,7 @@ export function createDemoSeed(): AppSnapshot {
   const prevMonthTs = `${prevMonth}-18T10:30:00+05:30`;
   const twoMonthsTs = `${twoMonthsAgo}-15T11:00:00+05:30`;
 
-  const leads: AppSnapshot['leads'] = [
+  const rawLeads: Array<Omit<AppSnapshot['leads'][number], 'archived_at' | 'archived_by' | 'archive_reason'>> = [
     // Agent A1 (DO-A team)
     {
       id: 'ld-101', lead_code: 'LT-2026-1001', client_request_id: null,
@@ -327,6 +327,13 @@ export function createDemoSeed(): AppSnapshot {
     },
   ];
 
+  const leads: AppSnapshot['leads'] = rawLeads.map((l) => ({
+    ...l,
+    archived_at: null,
+    archived_by: null,
+    archive_reason: null,
+  }));
+
   const stageHistory: AppSnapshot['stageHistory'] = leads.flatMap((l) => [
     {
       id: `sh-${l.id}-1`,
@@ -422,6 +429,65 @@ export function createDemoSeed(): AppSnapshot {
     { id: 'tg-6', agent_id: DEMO_IDS.agentB1, month_key: prevMonth, target_leads: 6, target_meetings: 5, target_policies: 2, target_premium: 120000, set_by_id: DEMO_IDS.doB, created_at: daysAgoISO(50), updated_at: prevMonthTs },
   ];
 
+  const securityLogs: AppSnapshot['securityLogs'] = [
+    {
+      id: 'sec-seed-1',
+      event_type: 'user_created',
+      severity: 'info',
+      actor_id: DEMO_IDS.masterAdmin,
+      actor_name: 'Rajesh Nair',
+      actor_role: 'master_admin',
+      team_owner_id: DEMO_IDS.doA,
+      target_type: 'user',
+      target_id: DEMO_IDS.agentA1,
+      summary: 'Created agent account for Karthik Verma (A1)',
+      details: { role: 'agent', is_active: true },
+      created_at: daysAgoISO(90),
+    },
+    {
+      id: 'sec-seed-2',
+      event_type: 'user_created',
+      severity: 'info',
+      actor_id: DEMO_IDS.masterAdmin,
+      actor_name: 'Rajesh Nair',
+      actor_role: 'master_admin',
+      team_owner_id: DEMO_IDS.doB,
+      target_type: 'user',
+      target_id: DEMO_IDS.agentB1,
+      summary: 'Created agent account for Vikram Shetty (B1)',
+      details: { role: 'agent', is_active: true },
+      created_at: daysAgoISO(85),
+    },
+    {
+      id: 'sec-seed-3',
+      event_type: 'target_updated',
+      severity: 'info',
+      actor_id: DEMO_IDS.doA,
+      actor_name: 'Srinivas Rao (DO-A)',
+      actor_role: 'do',
+      team_owner_id: DEMO_IDS.doA,
+      target_type: 'target',
+      target_id: 'tg-1',
+      summary: `Updated monthly target for ${currentMonth}`,
+      details: { month_key: currentMonth, target_policies: 4, target_premium: 240000 },
+      created_at: daysAgoISO(20),
+    },
+    {
+      id: 'sec-seed-4',
+      event_type: 'meeting_status_changed',
+      severity: 'info',
+      actor_id: DEMO_IDS.doB,
+      actor_name: 'Meena Kulkarni (DO-B)',
+      actor_role: 'do',
+      team_owner_id: DEMO_IDS.doB,
+      target_type: 'meeting',
+      target_id: 'mt-4',
+      summary: 'Meeting status updated: pending to rescheduled',
+      details: { from_status: 'pending', to_status: 'rescheduled' },
+      created_at: daysAgoISO(1),
+    },
+  ];
+
   return {
     profiles,
     products,
@@ -435,5 +501,6 @@ export function createDemoSeed(): AppSnapshot {
     meetings,
     targets,
     reassignments: [],
+    securityLogs,
   };
 }

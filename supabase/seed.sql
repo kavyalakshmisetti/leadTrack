@@ -1,6 +1,6 @@
 -- LeadTrack Fictional Demo Seed Data (Phase 1)
 -- Safe to run multiple times (idempotent ON CONFLICT guards).
--- Prerequisite: run migrations 0001, 0002, 0003 first.
+-- Prerequisite: run migrations 0001, 0002, 0003, 0004 first.
 
 -- 1. Default Lead Stages (exact Bluconn journey with open / won / lost types)
 INSERT INTO lead_stages (name, stage_key, category, sort_order, is_active) VALUES

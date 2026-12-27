@@ -5,16 +5,10 @@ import type { DuplicateCheckResult } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import { isValidIndianMobile, normalizeMobile, validateLeadForm, type LeadFormValues, type ValidationErrors } from '../../lib/validation';
 import { saveOutboxLead } from '../../lib/offlineDb';
+import { generateClientRequestId } from '../../lib/syncEngine';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useToast } from '../../hooks/useToast';
 import { Button, Field, inputClass, Modal } from '../ui/Primitives';
-
-function newClientId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `off-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
 
 export const LeadFormModal: React.FC<{
   open: boolean;
@@ -159,6 +153,7 @@ export const LeadFormModal: React.FC<{
         source_id: values.source_id,
         product_id: values.product_id,
         expected_annual_premium: Number(values.expected_annual_premium),
+        actual_annual_premium: isWonStage ? Number(values.actual_annual_premium) : null,
         current_stage_id: values.current_stage_id,
         initial_notes: values.initial_notes.trim(),
         next_followup_date: values.next_followup_date || null,
@@ -166,7 +161,7 @@ export const LeadFormModal: React.FC<{
 
       if (!isOnline) {
         await saveOutboxLead({
-          client_request_id: newClientId(),
+          client_request_id: generateClientRequestId(),
           owner_user_id: viewer.id,
           payload,
           created_at: new Date().toISOString(),
@@ -184,10 +179,7 @@ export const LeadFormModal: React.FC<{
         return;
       }
 
-      await dataClient.createLead(viewer, {
-        ...payload,
-        actual_annual_premium: isWonStage ? Number(values.actual_annual_premium) : null,
-      });
+      await dataClient.createLead(viewer, payload);
       showToast('Lead added successfully.', 'success');
       await onSaved();
       onClose();

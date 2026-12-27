@@ -33,6 +33,8 @@ export interface TargetPaceMetric {
   achievementPct: number;
   neededPerRemainingDay: number;
   status: 'ahead' | 'on_pace' | 'behind' | 'complete' | 'no_target';
+  monthState?: 'current' | 'past' | 'future';
+  shortfall?: number;
 }
 
 export interface LeadFilters {
@@ -50,6 +52,7 @@ export interface LeadFilters {
   onlyFollowupToday: boolean;
   onlyOverdueFollowup: boolean;
   onlyMonthIssued: string; // YYYY-MM or ''
+  showArchived: boolean;
 }
 
 export interface EnrichedLead extends Lead {
@@ -66,7 +69,7 @@ export interface EnrichedLead extends Lead {
 
 export interface ActivityTimelineItem {
   id: string;
-  kind: 'created' | 'stage' | 'note' | 'visit' | 'followup' | 'meeting' | 'reassignment';
+  kind: 'created' | 'stage' | 'note' | 'visit' | 'followup' | 'meeting' | 'reassignment' | 'archived';
   title: string;
   detail: string;
   actorName: string;
@@ -103,6 +106,7 @@ export interface OfflineLeadPayload {
   source_id: string;
   product_id: string;
   expected_annual_premium: number;
+  actual_annual_premium?: number | null;
   current_stage_id: string;
   initial_notes: string;
   next_followup_date: string | null;
@@ -131,4 +135,5 @@ export interface AppSnapshot {
   meetings: Meeting[];
   targets: import('./database').MonthlyTarget[];
   reassignments: import('./database').LeadReassignmentHistory[];
+  securityLogs: import('./database').SecurityAuditLog[];
 }

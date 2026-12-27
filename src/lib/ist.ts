@@ -144,11 +144,16 @@ export function formatMonthLabel(monthKey: string): string {
 
 export function getRecentMonthKeys(count = 6, now: Date = new Date()): string[] {
   const current = getCurrentISTMonthKey(now);
-  const [yInit, mInit] = current.split('-').map(Number);
+  let year = Number(current.slice(0, 4));
+  let month = Number(current.slice(5, 7));
   const keys: string[] = [];
   for (let i = 0; i < count; i++) {
-    const d = new Date(yInit, mInit - 1 - i, 1);
-    keys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    keys.push(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`);
+    month -= 1;
+    if (month < 1) {
+      month = 12;
+      year -= 1;
+    }
   }
   return keys;
 }

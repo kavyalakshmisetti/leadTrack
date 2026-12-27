@@ -1,6 +1,6 @@
 import type { Lead, LeadStage, LeadVisit, Meeting, StageCategory } from '../types/database';
 import type { PriorityResult, TodayActionItem } from '../types/domain';
-import { daysSinceTimestamp, diffDaysIST, formatISTDateTime, getTodayIST } from './ist';
+import { daysSinceTimestamp, diffDaysIST, formatISTDateTime, getTodayIST, toISTDateString } from './ist';
 
 export const STALE_THRESHOLD_DAYS = 14;
 
@@ -108,19 +108,21 @@ export function buildTodayActionList(params: {
   meetings: Meeting[];
   visits: LeadVisit[];
   agentId: string;
+  now?: Date;
 }): TodayActionItem[] {
-  const { leads, stages, meetings, agentId } = params;
+  const { leads, stages, meetings, agentId, now = new Date() } = params;
   const stageMap = new Map(stages.map((s) => [s.id, s]));
-  const leadMap = new Map(leads.map((l) => [l.id, l]));
-  const todayIST = getTodayIST();
+  const leadMap = new Map(leads.filter((l) => !l.archived_at).map((l) => [l.id, l]));
+  const todayIST = getTodayIST(now);
   const items: TodayActionItem[] = [];
 
   for (const lead of leads) {
+    if (lead.archived_at) continue;
     if (lead.assigned_agent_id !== agentId) continue;
     const stage = stageMap.get(lead.current_stage_id);
     if (!stage || stage.category !== 'open') continue;
 
-    const daysInactive = daysSinceTimestamp(lead.last_activity_at);
+    const daysInactive = daysSinceTimestamp(lead.last_activity_at, now);
 
     if (lead.next_followup_date) {
       const overdueDays = diffDaysIST(lead.next_followup_date, todayIST);
@@ -191,15 +193,19 @@ export function buildTodayActionList(params: {
   }
 
   for (const m of meetings) {
-    if (m.requested_by !== agentId) continue;
+    if (m.requested_by !== agentId && m.requested_with !== agentId) continue;
     if (m.status !== 'pending' && m.status !== 'accepted' && m.status !== 'rescheduled') continue;
     const lead = leadMap.get(m.lead_id);
     if (!lead) continue;
     const stage = stageMap.get(lead.current_stage_id);
     const effectiveTime = m.status === 'rescheduled' && m.rescheduled_at ? m.rescheduled_at : m.scheduled_at;
-    const dateIST = new Date(effectiveTime).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const dateIST = toISTDateString(effectiveTime);
+    if (!dateIST) continue;
     const diff = diffDaysIST(todayIST, dateIST);
     if (diff <= 2) {
+      const isOverdue = diff < 0;
+      const isToday = diff === 0;
+      const formattedTime = formatISTDateTime(effectiveTime);
       items.push({
         id: `meeting-${m.id}`,
         leadId: lead.id,
@@ -208,13 +214,23 @@ export function buildTodayActionList(params: {
         area: lead.area,
         stageName: stage?.name ?? 'Open',
         category: 'meeting',
-        urgencyRank: diff <= 0 ? 90 : 65,
-        title: `Meeting (${m.status})`,
+        urgencyRank: isOverdue ? 95 : isToday ? 90 : 65,
+        title: isOverdue
+          ? `Overdue meeting (${m.status})`
+          : isToday
+          ? `Meeting today (${m.status})`
+          : `Upcoming meeting (${m.status})`,
         reason: m.purpose,
-        dueLabel: formatISTDateTime(effectiveTime),
+        dueLabel: isOverdue
+          ? `Overdue · ${formattedTime}`
+          : isToday
+          ? `Today · ${formattedTime}`
+          : `In ${diff}d · ${formattedTime}`,
       });
     }
   }
 
-  return items.sort((a, b) => b.urgencyRank - a.urgencyRank);
+  return items.sort(
+    (a, b) => b.urgencyRank - a.urgencyRank || a.customerName.localeCompare(b.customerName)
+  );
 }

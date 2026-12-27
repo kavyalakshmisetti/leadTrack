@@ -14,6 +14,8 @@ import {
   Sparkles,
   WifiOff,
   UserCog,
+  HeartPulse,
+  ShieldCheck,
 } from 'lucide-react';
 import type { Profile } from '../../types/database';
 import { formatMonthLabel, getRecentMonthKeys } from '../../lib/ist';
@@ -27,8 +29,10 @@ export type RouteKey =
   | 'stale'
   | 'meetings'
   | 'targets'
+  | 'health'
   | 'analytics'
   | 'users'
+  | 'security'
   | 'catalog'
   | 'offline';
 
@@ -70,8 +74,10 @@ export const AppShell: React.FC<{
     { key: 'stale', label: 'Stale Leads', icon: AlertTriangle, roles: ['master_admin', 'do', 'agent'] },
     { key: 'meetings', label: 'Meetings', icon: CalendarClock, roles: ['master_admin', 'do', 'agent'] },
     { key: 'targets', label: isAgent ? 'Targets' : 'Targets & Pace', icon: Target, roles: ['master_admin', 'do', 'agent'] },
+    { key: 'health', label: 'Team Health', icon: HeartPulse, roles: ['master_admin', 'do'] },
     { key: 'analytics', label: 'Analytics', icon: BarChart3, roles: ['master_admin', 'do'] },
     { key: 'users', label: profile.role === 'master_admin' ? 'DOs & Agents' : 'My Team', icon: UserCog, roles: ['master_admin', 'do'] },
+    { key: 'security', label: 'Security Log', icon: ShieldCheck, roles: ['master_admin', 'do'] },
     { key: 'catalog', label: 'Stages & Catalog', icon: Settings, roles: ['master_admin'] },
     {
       key: 'offline',
@@ -185,13 +191,18 @@ export const AppShell: React.FC<{
                 );
               })}
             </nav>
-            <div className="border-t border-slate-800 p-4">
-              <div className="text-sm font-semibold text-white truncate">{profile.full_name}</div>
-              <div className="text-xs text-slate-400">{roleLabel}</div>
+            <div className="border-t border-slate-800 p-4 space-y-2.5">
+              <div>
+                <div className="text-sm font-semibold text-white truncate">{profile.full_name}</div>
+                <div className="text-xs text-slate-400">{roleLabel}</div>
+              </div>
+              <div className="sm:hidden">
+                <PWAInstallButton />
+              </div>
               <button
                 type="button"
                 onClick={onLogout}
-                className="mt-3 w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 py-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 py-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
               >
                 <LogOut className="h-4 w-4" />
                 Sign Out

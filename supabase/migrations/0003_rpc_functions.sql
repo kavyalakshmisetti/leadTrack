@@ -87,6 +87,10 @@ BEGIN
     RAISE EXCEPTION 'Lead not found.';
   END IF;
 
+  IF v_lead.archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Cannot reassign an archived lead. Restore it first.';
+  END IF;
+
   SELECT * INTO v_new_agent FROM profiles WHERE id = p_new_agent_id AND is_active = true;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Target agent does not exist or is inactive.';
@@ -130,6 +134,7 @@ END;
 $$;
 
 -- 3. Idempotent offline lead sync (client_request_id ensures each offline lead syncs exactly once)
+DROP FUNCTION IF EXISTS sync_offline_lead(uuid, text, text, text, text, uuid, uuid, numeric, uuid, text, date);
 CREATE OR REPLACE FUNCTION sync_offline_lead(
   p_client_request_id uuid,
   p_customer_name text,
@@ -141,7 +146,8 @@ CREATE OR REPLACE FUNCTION sync_offline_lead(
   p_expected_annual_premium numeric,
   p_current_stage_id uuid,
   p_initial_notes text,
-  p_next_followup_date date
+  p_next_followup_date date,
+  p_actual_annual_premium numeric DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -176,11 +182,11 @@ BEGIN
 
   INSERT INTO leads (
     client_request_id, customer_name, mobile_number, area, occupation,
-    source_id, product_id, expected_annual_premium, current_stage_id,
+    source_id, product_id, expected_annual_premium, actual_annual_premium, current_stage_id,
     assigned_agent_id, team_owner_id, created_by, initial_notes, next_followup_date
   ) VALUES (
     p_client_request_id, trim(p_customer_name), trim(p_mobile_number), trim(p_area), trim(p_occupation),
-    p_source_id, p_product_id, p_expected_annual_premium, p_current_stage_id,
+    p_source_id, p_product_id, p_expected_annual_premium, p_actual_annual_premium, p_current_stage_id,
     auth.uid(), v_team, auth.uid(), COALESCE(p_initial_notes, ''), p_next_followup_date
   )
   RETURNING id INTO v_inserted_id;
@@ -226,13 +232,17 @@ BEGIN
       WHERE l.created_by = p.id
         AND l.archived_at IS NULL
         AND l.created_at >= v_start AND l.created_at < v_end),
-    -- Meetings held = logged visits + completed DO/Admin meetings
+    -- Meetings held = logged visits + completed DO/Admin meetings (archived leads excluded)
     (SELECT count(*) FROM lead_visits v
+      JOIN leads al ON al.id = v.lead_id
       WHERE v.agent_id = p.id
+        AND al.archived_at IS NULL
         AND v.visited_at >= v_start AND v.visited_at < v_end)
     + (SELECT count(*) FROM meetings m
+      JOIN leads al ON al.id = m.lead_id
       WHERE m.requested_by = p.id
         AND m.status = 'completed'
+        AND al.archived_at IS NULL
         AND m.completed_at >= v_start AND m.completed_at < v_end),
     -- Policies issued = currently Won non-archived leads credited to closing agent
     (SELECT count(*) FROM leads l
@@ -363,14 +373,14 @@ $$;
 -- Restrict RPC execution strictly to authenticated users (never anon/public)
 REVOKE ALL ON FUNCTION check_team_duplicate_lead(text, uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION reassign_lead(uuid, uuid, text) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION sync_offline_lead(uuid, text, text, text, text, uuid, uuid, numeric, uuid, text, date) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION sync_offline_lead(uuid, text, text, text, text, uuid, uuid, numeric, uuid, text, date, numeric) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION get_target_actuals_ist(text, uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION archive_lead(uuid, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION restore_lead(uuid) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION check_team_duplicate_lead(text, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION reassign_lead(uuid, uuid, text) TO authenticated;
-GRANT EXECUTE ON FUNCTION sync_offline_lead(uuid, text, text, text, text, uuid, uuid, numeric, uuid, text, date) TO authenticated;
+GRANT EXECUTE ON FUNCTION sync_offline_lead(uuid, text, text, text, text, uuid, uuid, numeric, uuid, text, date, numeric) TO authenticated;
 GRANT EXECUTE ON FUNCTION get_target_actuals_ist(text, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION archive_lead(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION restore_lead(uuid) TO authenticated;

@@ -29,7 +29,7 @@ export const MeetingsPage: React.FC<{
   const handleAccept = async (m: Meeting) => {
     setBusy(true);
     try {
-      await dataClient.updateMeeting(m.id, { status: 'accepted' });
+      await dataClient.updateMeeting(viewer, m.id, { status: 'accepted' });
       showToast('Meeting accepted.', 'success');
       await onChanged();
     } catch (err) {
@@ -49,7 +49,7 @@ export const MeetingsPage: React.FC<{
           setBusy(false);
           return;
         }
-        await dataClient.updateMeeting(activeMeeting.meeting.id, { status: 'declined', decline_reason: inputValue.trim() });
+        await dataClient.updateMeeting(viewer, activeMeeting.meeting.id, { status: 'declined', decline_reason: inputValue.trim() });
         showToast('Meeting declined with reason.', 'info');
       } else if (activeMeeting.mode === 'reschedule') {
         if (!inputValue) {
@@ -57,13 +57,13 @@ export const MeetingsPage: React.FC<{
           setBusy(false);
           return;
         }
-        await dataClient.updateMeeting(activeMeeting.meeting.id, {
+        await dataClient.updateMeeting(viewer, activeMeeting.meeting.id, {
           status: 'rescheduled',
           rescheduled_at: new Date(`${inputValue}:00+05:30`).toISOString(),
         });
         showToast('Meeting rescheduled.', 'success');
       } else {
-        await dataClient.updateMeeting(activeMeeting.meeting.id, {
+        await dataClient.updateMeeting(viewer, activeMeeting.meeting.id, {
           status: 'completed',
           outcome: inputValue.trim() || 'Meeting completed.',
         });

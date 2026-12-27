@@ -3,10 +3,20 @@ import { Edit3, ArrowUpRight } from 'lucide-react';
 import type { Profile } from '../types/database';
 import type { AppSnapshot, TargetActuals, TargetPaceMetric } from '../types/domain';
 import { computeTargetActualsIST, dataClient } from '../services/dataClient';
-import { computeAgentOverallPace } from '../lib/insights';
+import { buildPaceMetric, computeAgentOverallPace } from '../lib/insights';
 import { formatINR, formatMonthLabel, getISTMonthProgress } from '../lib/ist';
 import { useToast } from '../hooks/useToast';
-import { Button, Field, inputClass, Modal, Panel } from '../components/ui/Primitives';
+import { Button, EmptyState, Field, inputClass, Modal, Panel } from '../components/ui/Primitives';
+
+function getPaceStatusText(metric: TargetPaceMetric): string {
+  if (metric.status === 'no_target') return 'No target';
+  if (metric.status === 'complete') return 'Complete';
+  if (metric.monthState === 'future') return metric.actual > 0 ? 'Early start' : 'Not started';
+  if (metric.monthState === 'past') return 'Missed';
+  if (metric.status === 'ahead') return 'Ahead';
+  if (metric.status === 'on_pace') return 'On pace';
+  return 'Behind';
+}
 
 const PaceRow: React.FC<{ metric: TargetPaceMetric; isCurrency?: boolean }> = ({ metric, isCurrency = false }) => {
   const fmt = (v: number) => (isCurrency ? formatINR(v) : String(v));
@@ -26,27 +36,46 @@ const PaceRow: React.FC<{ metric: TargetPaceMetric; isCurrency?: boolean }> = ({
       : metric.status === 'behind'
       ? 'text-red-700'
       : 'text-slate-500';
+  const statusText = getPaceStatusText(metric);
+  const shortfall = metric.shortfall ?? Math.max(0, metric.target - metric.actual);
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="font-medium text-slate-700">{metric.label}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-medium text-slate-700">{metric.label}</span>
+          <span className={`text-[11px] font-semibold ${labelColor}`}>· {statusText}</span>
+        </div>
         <span className={`font-semibold tabular-nums ${labelColor}`}>
-          {fmt(metric.actual)} / {fmt(metric.target)} ({metric.achievementPct}%)
+          {metric.target > 0
+            ? `${fmt(metric.actual)} / ${fmt(metric.target)} (${metric.achievementPct}%)`
+            : `${fmt(metric.actual)} actual`}
         </span>
       </div>
       <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
         <div className={`h-full ${tone} transition-all`} style={{ width: `${Math.min(metric.achievementPct, 100)}%` }} />
       </div>
-      {metric.target > 0 && (
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
-          <span>Expected by today: {fmt(metric.expectedByToday)}</span>
+      {metric.target > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+          <span>
+            {metric.monthState === 'past'
+              ? `Final target: ${fmt(metric.target)}`
+              : metric.monthState === 'future'
+              ? 'Month not started'
+              : `Expected by today: ${fmt(metric.expectedByToday)}`}
+          </span>
           <span>
             {metric.status === 'complete'
               ? 'Target achieved'
+              : metric.monthState === 'past'
+              ? `Missed by: ${fmt(shortfall)}`
+              : metric.monthState === 'future'
+              ? `Target/day: ${fmt(metric.neededPerRemainingDay)}`
               : `Needed/day: ${fmt(metric.neededPerRemainingDay)}`}
           </span>
         </div>
+      ) : (
+        <div className="text-[11px] text-slate-400">No target set for this month</div>
       )}
     </div>
   );
@@ -82,10 +111,33 @@ export const TargetsPage: React.FC<{
       };
       const metrics = computeAgentOverallPace(target, actuals, selectedMonth);
       const behindCount = metrics.filter((m) => m.status === 'behind').length;
+      const hasAnyTarget = metrics.some((m) => m.target > 0);
       const premiumPct = metrics[3].achievementPct;
-      return { agent, target, actuals, metrics, behindCount, premiumPct };
+      return { agent, target, actuals, metrics, behindCount, hasAnyTarget, premiumPct };
     })
     .sort((a, b) => b.behindCount - a.behindCount || a.premiumPct - b.premiumPct);
+
+  // Team-level summary for DO / Master Admin
+  const teamTotals = sortedAgents.reduce(
+    (acc, row) => ({
+      policiesActual: acc.policiesActual + row.actuals.policies_issued,
+      policiesTarget: acc.policiesTarget + (row.target?.target_policies ?? 0),
+      premiumActual: acc.premiumActual + row.actuals.actual_premium,
+      premiumTarget: acc.premiumTarget + (row.target?.target_premium ?? 0),
+      agentsBehind: acc.agentsBehind + (row.behindCount > 0 ? 1 : 0),
+      agentsWithoutTarget: acc.agentsWithoutTarget + (!row.hasAnyTarget ? 1 : 0),
+    }),
+    {
+      policiesActual: 0,
+      policiesTarget: 0,
+      premiumActual: 0,
+      premiumTarget: 0,
+      agentsBehind: 0,
+      agentsWithoutTarget: 0,
+    }
+  );
+  const teamPoliciesPace = buildPaceMetric('Team Policies', teamTotals.policiesActual, teamTotals.policiesTarget, selectedMonth);
+  const teamPremiumPace = buildPaceMetric('Team Premium', teamTotals.premiumActual, teamTotals.premiumTarget, selectedMonth);
 
   const openEditor = (agent: Profile) => {
     const tg = snapshot.targets.find((t) => t.agent_id === agent.id && t.month_key === selectedMonth);
@@ -100,15 +152,33 @@ export const TargetsPage: React.FC<{
 
   const handleSave = async () => {
     if (!editingAgent) return;
+    const targetLeads = Number(form.leads);
+    const targetMeetings = Number(form.meetings);
+    const targetPolicies = Number(form.policies);
+    const targetPremium = Number(form.premium);
+    if (
+      !Number.isFinite(targetLeads) ||
+      !Number.isFinite(targetMeetings) ||
+      !Number.isFinite(targetPolicies) ||
+      !Number.isFinite(targetPremium) ||
+      targetLeads < 0 ||
+      targetMeetings < 0 ||
+      targetPolicies < 0 ||
+      targetPremium < 0
+    ) {
+      showToast('All target values must be non-negative numbers.', 'error');
+      return;
+    }
+
     setBusy(true);
     try {
       await dataClient.saveTarget(viewer, {
         agent_id: editingAgent.id,
         month_key: selectedMonth,
-        target_leads: Math.max(0, Math.floor(Number(form.leads) || 0)),
-        target_meetings: Math.max(0, Math.floor(Number(form.meetings) || 0)),
-        target_policies: Math.max(0, Math.floor(Number(form.policies) || 0)),
-        target_premium: Math.max(0, Number(form.premium) || 0),
+        target_leads: Math.floor(targetLeads),
+        target_meetings: Math.floor(targetMeetings),
+        target_policies: Math.floor(targetPolicies),
+        target_premium: targetPremium,
       });
       showToast(`Monthly target saved for ${editingAgent.full_name}.`, 'success');
       setEditingAgent(null);
@@ -120,48 +190,100 @@ export const TargetsPage: React.FC<{
     }
   };
 
+  const monthSubtitle = progress.isPastMonth
+    ? `Closed month (${progress.totalDays} days) · Actuals computed live from database records.`
+    : progress.elapsedDays === 0
+    ? `Upcoming month (${progress.totalDays} days) · Targets ready for planning.`
+    : `IST day ${progress.elapsedDays} of ${progress.totalDays} · ${progress.remainingDays} remaining day(s) · Actuals computed live from database records (never stored counters).`;
+
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold text-[#0F172A] tracking-tight">
           Monthly Targets & Pace — {formatMonthLabel(selectedMonth)}
         </h1>
-        <p className="text-xs sm:text-sm text-slate-600 mt-0.5 tabular-nums">
-          IST day {progress.elapsedDays} of {progress.totalDays} · {progress.remainingDays} remaining day(s) · Actuals computed live from database records (never stored counters).
-        </p>
+        <p className="text-xs sm:text-sm text-slate-600 mt-0.5 tabular-nums">{monthSubtitle}</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {sortedAgents.map(({ agent, metrics, behindCount }) => (
-          <Panel key={agent.id} className="p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-[#0F172A]">{agent.full_name}</h2>
-                <p className={`text-xs font-medium mt-0.5 ${behindCount > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
-                  {behindCount > 0 ? `${behindCount} metric(s) behind IST pace` : 'On pace or ahead'}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button size="sm" variant="secondary" onClick={() => onOpenAgentLeads(agent.id)}>
-                  Leads <ArrowUpRight className="h-3.5 w-3.5" />
-                </Button>
-                {canEdit && (
-                  <Button size="sm" variant="secondary" onClick={() => openEditor(agent)}>
-                    <Edit3 className="h-3.5 w-3.5" />
-                    Set
-                  </Button>
+      {canEdit && sortedAgents.length > 0 && (
+        <Panel className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">Team Pace Summary</h2>
+              <p className="text-xs text-slate-500">
+                {sortedAgents.length} active agent(s) ·{' '}
+                <span className={teamTotals.agentsBehind > 0 ? 'font-medium text-red-700' : 'font-medium text-emerald-700'}>
+                  {teamTotals.agentsBehind} behind pace
+                </span>
+                {teamTotals.agentsWithoutTarget > 0 && (
+                  <span> · {teamTotals.agentsWithoutTarget} without target</span>
                 )}
-              </div>
+              </p>
             </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <PaceRow metric={teamPoliciesPace} />
+            <PaceRow metric={teamPremiumPace} isCurrency />
+          </div>
+        </Panel>
+      )}
 
-            <div className="space-y-3.5">
-              {metrics.map((m) => (
-                <PaceRow key={m.label} metric={m} isCurrency={m.label === 'Actual Premium'} />
-              ))}
-            </div>
-          </Panel>
-        ))}
-      </div>
+      {sortedAgents.length === 0 ? (
+        <EmptyState
+          title="No active agents available"
+          description="Add or activate an agent in Team Management to configure monthly targets and track IST pace."
+        />
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {sortedAgents.map(({ agent, metrics, behindCount, hasAnyTarget }) => (
+            <Panel key={agent.id} className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-[#0F172A]">{agent.full_name}</h2>
+                  <p
+                    className={`text-xs font-medium mt-0.5 ${
+                      !hasAnyTarget
+                        ? 'text-slate-500'
+                        : behindCount > 0
+                        ? 'text-red-700'
+                        : progress.elapsedDays === 0
+                        ? 'text-slate-600'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {!hasAnyTarget
+                      ? 'No monthly target set yet'
+                      : behindCount > 0
+                      ? progress.isPastMonth
+                        ? `${behindCount} metric(s) missed final target`
+                        : `${behindCount} metric(s) behind IST pace`
+                      : progress.elapsedDays === 0
+                      ? 'Upcoming month — targets configured'
+                      : 'On pace or ahead'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="secondary" onClick={() => onOpenAgentLeads(agent.id)}>
+                    Leads <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Button>
+                  {canEdit && (
+                    <Button size="sm" variant="secondary" onClick={() => openEditor(agent)}>
+                      <Edit3 className="h-3.5 w-3.5" />
+                      {hasAnyTarget ? 'Edit' : 'Set'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-3.5">
+                {metrics.map((m) => (
+                  <PaceRow key={m.label} metric={m} isCurrency={m.label === 'Actual Premium'} />
+                ))}
+              </div>
+            </Panel>
+          ))}
+        </div>
+      )}
 
       <Modal
         open={Boolean(editingAgent)}

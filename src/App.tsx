@@ -7,6 +7,7 @@ import { ToastProvider, useToast } from './hooks/useToast';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { dataClient } from './services/dataClient';
 import { listOutboxLeads, removeOutboxLead, saveOutboxLead } from './lib/offlineDb';
+import { syncOutboxBatch } from './lib/syncEngine';
 import { computeLeadPriority, isLeadStale } from './lib/priority';
 import { daysSinceTimestamp, getCurrentISTMonthKey } from './lib/ist';
 import { AppShell, type RouteKey } from './components/layout/AppShell';
@@ -21,6 +22,8 @@ import { FollowUpAssistantPage, TodayPage } from './pages/TodayAndAssistantPages
 import { MeetingsPage } from './pages/MeetingsPage';
 import { TargetsPage } from './pages/TargetsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { TeamHealthPage } from './pages/TeamHealthPage';
+import { SecurityLogPage } from './pages/SecurityLogPage';
 import { CatalogSettingsPage, UsersManagementPage } from './pages/AdminPages';
 import { OfflineQueuePage } from './pages/OfflineQueuePage';
 
@@ -39,6 +42,7 @@ const EMPTY_FILTERS: LeadFilters = {
   onlyFollowupToday: false,
   onlyOverdueFollowup: false,
   onlyMonthIssued: '',
+  showArchived: false,
 };
 
 function enrichLeads(snapshot: AppSnapshot): EnrichedLead[] {
@@ -146,7 +150,7 @@ function WorkspaceApp() {
     }
   }, [profile, reloadData, reloadOutbox]);
 
-  // Auto-sync pending offline leads when connectivity returns (exactly-once via client_request_id)
+  // Auto-sync pending offline leads when connectivity returns (single-flight & exactly-once via client_request_id)
   useEffect(() => {
     if (!isOnline || !profile || outbox.length === 0) return;
     const pending = outbox.filter((item) => item.sync_status === 'pending');
@@ -154,38 +158,50 @@ function WorkspaceApp() {
 
     let active = true;
     void (async () => {
-      let synced = 0;
-      let conflicts = 0;
-      for (const item of pending) {
-        if (!active) break;
-        try {
-          await dataClient.createLead(profile, {
-            ...item.payload,
-            client_request_id: item.client_request_id,
-          });
-          await removeOutboxLead(item.client_request_id);
-          synced += 1;
-        } catch (err) {
-          const dupErr = err as Error & { duplicate?: import('./types/domain').DuplicateCheckResult };
-          if (dupErr.duplicate?.exists) {
-            conflicts += 1;
-            await saveOutboxLead({ ...item, sync_status: 'conflict', conflict_info: dupErr.duplicate, error_message: dupErr.message });
-          }
-        }
-      }
-      if (active && (synced > 0 || conflicts > 0)) {
+      const res = await syncOutboxBatch(profile.id, outbox, {
+        createLead: (payload) => dataClient.createLead(profile, payload),
+        saveItem: saveOutboxLead,
+        removeItem: removeOutboxLead,
+      });
+      if (!active || res.wasLocked) return;
+      const totalChanges = res.syncedCount + res.alreadySyncedCount + res.conflictCount + res.errorCount;
+      if (totalChanges > 0) {
         await reloadOutbox();
         await reloadData();
-        if (synced > 0) showToast(`Synced ${synced} offline lead(s) automatically.`, 'success');
-        if (conflicts > 0) showToast(`${conflicts} offline lead(s) flagged with duplicate conflicts.`, 'error');
+        const totalOk = res.syncedCount + res.alreadySyncedCount;
+        if (totalOk > 0) {
+          showToast(`Synced ${totalOk} offline lead(s) automatically.`, 'success');
+        }
+        if (res.conflictCount > 0) {
+          showToast(`${res.conflictCount} offline lead(s) flagged with duplicate conflicts.`, 'error');
+        }
+        if (res.errorCount > 0) {
+          showToast(`${res.errorCount} offline lead(s) failed to sync — open Offline Queue to retry.`, 'error');
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [isOnline, profile, outbox.length, reloadData, reloadOutbox, showToast]);
+  }, [isOnline, profile, outbox, reloadData, reloadOutbox, showToast]);
 
   const enrichedLeads = useMemo(() => (snapshot ? enrichLeads(snapshot) : []), [snapshot]);
+  const activeEnrichedLeads = useMemo(() => enrichedLeads.filter((l) => !l.archived_at), [enrichedLeads]);
+  const activeSnapshot = useMemo(() => {
+    if (!snapshot) return null;
+    const activeLeads = snapshot.leads.filter((l) => !l.archived_at);
+    const activeLeadIds = new Set(activeLeads.map((l) => l.id));
+    return {
+      ...snapshot,
+      leads: activeLeads,
+      stageHistory: snapshot.stageHistory.filter((h) => activeLeadIds.has(h.lead_id)),
+      notes: snapshot.notes.filter((n) => activeLeadIds.has(n.lead_id)),
+      visits: snapshot.visits.filter((v) => activeLeadIds.has(v.lead_id)),
+      followups: snapshot.followups.filter((f) => activeLeadIds.has(f.lead_id)),
+      meetings: snapshot.meetings.filter((m) => activeLeadIds.has(m.lead_id)),
+      reassignments: snapshot.reassignments.filter((r) => activeLeadIds.has(r.lead_id)),
+    };
+  }, [snapshot]);
   const selectedLead = useMemo(
     () => (selectedLeadId ? enrichedLeads.find((l) => l.id === selectedLeadId) ?? null : null),
     [selectedLeadId, enrichedLeads]
@@ -256,20 +272,20 @@ function WorkspaceApp() {
           </div>
         ) : snapshot ? (
           <div className="pt-2">
-            {route === 'today' && (
+            {route === 'today' && activeSnapshot && (
               <TodayPage
                 viewer={profile}
-                snapshot={snapshot}
-                enrichedLeads={enrichedLeads}
+                snapshot={activeSnapshot}
+                enrichedLeads={activeEnrichedLeads}
                 onSelectLeadId={(id) => setSelectedLeadId(id)}
               />
             )}
 
-            {route === 'dashboard' && (
+            {route === 'dashboard' && activeSnapshot && (
               <DashboardPage
                 profile={profile}
-                snapshot={snapshot}
-                enrichedLeads={enrichedLeads}
+                snapshot={activeSnapshot}
+                enrichedLeads={activeEnrichedLeads}
                 selectedMonth={selectedMonth}
                 onDrillDown={handleDrillDown}
                 onOpenRoute={(r) => setRoute(r)}
@@ -306,7 +322,7 @@ function WorkspaceApp() {
 
             {route === 'followups' && (
               <FollowUpAssistantPage
-                enrichedLeads={enrichedLeads}
+                enrichedLeads={activeEnrichedLeads}
                 onSelectLead={(lead) => setSelectedLeadId(lead.id)}
               />
             )}
@@ -320,34 +336,51 @@ function WorkspaceApp() {
               />
             )}
 
-            {route === 'targets' && (
+            {route === 'targets' && activeSnapshot && (
               <TargetsPage
                 viewer={profile}
-                snapshot={snapshot}
+                snapshot={activeSnapshot}
                 selectedMonth={selectedMonth}
                 onChanged={reloadData}
                 onOpenAgentLeads={(agentId) => handleDrillDown({ agentId })}
               />
             )}
 
-            {route === 'analytics' && profile.role !== 'agent' && (
+            {route === 'health' && profile.role !== 'agent' && activeSnapshot && (
+              <TeamHealthPage
+                viewer={profile}
+                snapshot={activeSnapshot}
+                selectedMonth={selectedMonth}
+                onDrillDown={handleDrillDown}
+              />
+            )}
+
+            {route === 'analytics' && profile.role !== 'agent' && activeSnapshot && (
               <AnalyticsPage
-                snapshot={snapshot}
-                enrichedLeads={enrichedLeads}
+                viewer={profile}
+                snapshot={activeSnapshot}
+                enrichedLeads={activeEnrichedLeads}
                 selectedMonth={selectedMonth}
               />
             )}
 
-            {route === 'users' && profile.role !== 'agent' && (
+            {route === 'users' && profile.role !== 'agent' && activeSnapshot && (
               <UsersManagementPage
                 viewer={profile}
-                snapshot={snapshot}
+                snapshot={activeSnapshot}
                 onChanged={reloadData}
               />
             )}
 
+            {route === 'security' && profile.role !== 'agent' && (
+              <SecurityLogPage
+                viewer={profile}
+                snapshot={snapshot}
+              />
+            )}
+
             {route === 'catalog' && profile.role === 'master_admin' && (
-              <CatalogSettingsPage snapshot={snapshot} onChanged={reloadData} />
+              <CatalogSettingsPage viewer={profile} snapshot={snapshot} onChanged={reloadData} />
             )}
 
             {route === 'offline' && (

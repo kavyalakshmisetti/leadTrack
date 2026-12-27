@@ -78,7 +78,7 @@ export const UsersManagementPage: React.FC<{
   const handleMove = async () => {
     if (!moveAgent || !moveToId) return;
     try {
-      await dataClient.moveAgentToDO(moveAgent.id, moveToId);
+      await dataClient.moveAgentToDO(viewer, moveAgent.id, moveToId);
       showToast(`${moveAgent.full_name} moved to new DO team.`, 'success');
       setMoveAgent(null);
       await onChanged();
@@ -228,13 +228,14 @@ export const UsersManagementPage: React.FC<{
 };
 
 export const CatalogSettingsPage: React.FC<{
+  viewer: Profile;
   snapshot: AppSnapshot;
   onChanged: () => Promise<void>;
-}> = ({ snapshot, onChanged }) => {
+}> = ({ viewer, snapshot, onChanged }) => {
   const { showToast } = useToast();
   const [stageModal, setStageModal] = useState<{ id?: string; name: string; category: StageCategory; sort_order: number; is_active: boolean } | null>(null);
-  const [newProduct, setNewProduct] = useState({ name: '', code: '', category: 'Term', description: '' });
-  const [newSource, setNewSource] = useState({ name: '', description: '' });
+  const [productModal, setProductModal] = useState<{ id?: string; name: string; code: string; category: string; description: string; is_active: boolean } | null>(null);
+  const [sourceModal, setSourceModal] = useState<{ id?: string; name: string; description: string; is_active: boolean } | null>(null);
 
   const saveStage = async () => {
     if (!stageModal || stageModal.name.trim().length < 2) {
@@ -242,7 +243,7 @@ export const CatalogSettingsPage: React.FC<{
       return;
     }
     try {
-      await dataClient.saveStage(stageModal);
+      await dataClient.saveStage(viewer, stageModal);
       showToast('Stage saved.', 'success');
       setStageModal(null);
       await onChanged();
@@ -255,18 +256,72 @@ export const CatalogSettingsPage: React.FC<{
     const idx = snapshot.stages.findIndex((s) => s.id === stage.id);
     const swap = snapshot.stages[idx + dir];
     if (!swap) return;
-    await dataClient.saveStage({ ...stage, sort_order: swap.sort_order });
-    await dataClient.saveStage({ ...swap, sort_order: stage.sort_order });
-    await onChanged();
+    try {
+      await dataClient.saveStage(viewer, { ...stage, sort_order: swap.sort_order });
+      await dataClient.saveStage(viewer, { ...swap, sort_order: stage.sort_order });
+      await onChanged();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reorder stage.', 'error');
+    }
   };
 
   const deleteStage = async (stageId: string) => {
     try {
-      await dataClient.deleteStage(stageId);
+      await dataClient.deleteStage(viewer, stageId);
       showToast('Unused stage deleted.', 'success');
       await onChanged();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cannot delete stage.', 'error');
+    }
+  };
+
+  const saveProduct = async () => {
+    if (!productModal || productModal.name.trim().length < 2 || productModal.code.trim().length < 2) {
+      showToast('Product name and code are required (min 2 characters).', 'error');
+      return;
+    }
+    try {
+      await dataClient.saveProduct(viewer, productModal);
+      showToast(productModal.id ? 'Product updated.' : 'Product added.', 'success');
+      setProductModal(null);
+      await onChanged();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save product.', 'error');
+    }
+  };
+
+  const toggleProductActive = async (p: AppSnapshot['products'][number]) => {
+    try {
+      await dataClient.saveProduct(viewer, { ...p, is_active: !p.is_active });
+      showToast(`${p.name} ${p.is_active ? 'deactivated' : 'activated'}.`, 'success');
+      await onChanged();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update product status.', 'error');
+    }
+  };
+
+  const saveSource = async () => {
+    if (!sourceModal || sourceModal.name.trim().length < 2) {
+      showToast('Source name must be at least 2 characters.', 'error');
+      return;
+    }
+    try {
+      await dataClient.saveSource(viewer, sourceModal);
+      showToast(sourceModal.id ? 'Lead source updated.' : 'Lead source added.', 'success');
+      setSourceModal(null);
+      await onChanged();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save lead source.', 'error');
+    }
+  };
+
+  const toggleSourceActive = async (s: AppSnapshot['sources'][number]) => {
+    try {
+      await dataClient.saveSource(viewer, { ...s, is_active: !s.is_active });
+      showToast(`${s.name} ${s.is_active ? 'deactivated' : 'activated'}.`, 'success');
+      await onChanged();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update lead source status.', 'error');
     }
   };
 
@@ -318,65 +373,69 @@ export const CatalogSettingsPage: React.FC<{
 
       {/* Products & Lead Sources */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Panel className="p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-[#0F172A]">Products</h2>
-          <div className="divide-y divide-slate-100">
-            {snapshot.products.map((p) => (
-              <div key={p.id} className="py-2 flex items-center justify-between text-xs">
-                <div>
-                  <span className="font-semibold text-slate-900">{p.name}</span>
-                  <span className="ml-2 text-slate-500">{p.code} · {p.category}</span>
-                </div>
-                <span className={p.is_active ? 'text-emerald-700 font-medium' : 'text-slate-400'}>{p.is_active ? 'Active' : 'Inactive'}</span>
-              </div>
-            ))}
-          </div>
-          <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input placeholder="Product name" value={newProduct.name} onChange={(e) => setNewProduct({ ...newProduct, name: e.target.value })} className={inputClass} />
-            <input placeholder="Code (e.g. HP-01)" value={newProduct.code} onChange={(e) => setNewProduct({ ...newProduct, code: e.target.value })} className={inputClass} />
+        <Panel className="overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#0F172A]">Products</h2>
             <Button
               size="sm"
-              onClick={async () => {
-                if (!newProduct.name.trim() || !newProduct.code.trim()) return;
-                await dataClient.saveProduct({ ...newProduct, is_active: true });
-                setNewProduct({ name: '', code: '', category: 'Term', description: '' });
-                showToast('Product added.', 'success');
-                await onChanged();
-              }}
+              onClick={() => setProductModal({ name: '', code: '', category: 'Term', description: '', is_active: true })}
             >
-              Add
+              <Plus className="h-3.5 w-3.5" /> Add Product
             </Button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {snapshot.products.map((p) => (
+              <div key={p.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">{p.name}</div>
+                  <div className="text-slate-500">
+                    {p.code} · {p.category} ·{' '}
+                    <span className={p.is_active ? 'text-emerald-700 font-medium' : 'text-slate-400 font-medium'}>
+                      {p.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="secondary" onClick={() => setProductModal({ ...p })}>Edit</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void toggleProductActive(p)}>
+                    {p.is_active ? 'Deactivate' : 'Activate'}
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
         </Panel>
 
-        <Panel className="p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-[#0F172A]">Lead Sources</h2>
-          <div className="divide-y divide-slate-100">
-            {snapshot.sources.map((s) => (
-              <div key={s.id} className="py-2 flex items-center justify-between text-xs">
-                <div>
-                  <span className="font-semibold text-slate-900">{s.name}</span>
-                  <span className="ml-2 text-slate-500">{s.description}</span>
-                </div>
-                <span className={s.is_active ? 'text-emerald-700 font-medium' : 'text-slate-400'}>{s.is_active ? 'Active' : 'Inactive'}</span>
-              </div>
-            ))}
-          </div>
-          <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input placeholder="Source name" value={newSource.name} onChange={(e) => setNewSource({ ...newSource, name: e.target.value })} className={inputClass} />
-            <input placeholder="Description" value={newSource.description} onChange={(e) => setNewSource({ ...newSource, description: e.target.value })} className={inputClass} />
+        <Panel className="overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#0F172A]">Lead Sources</h2>
             <Button
               size="sm"
-              onClick={async () => {
-                if (!newSource.name.trim()) return;
-                await dataClient.saveSource({ ...newSource, is_active: true });
-                setNewSource({ name: '', description: '' });
-                showToast('Lead source added.', 'success');
-                await onChanged();
-              }}
+              onClick={() => setSourceModal({ name: '', description: '', is_active: true })}
             >
-              Add
+              <Plus className="h-3.5 w-3.5" /> Add Source
             </Button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {snapshot.sources.map((s) => (
+              <div key={s.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">{s.name}</div>
+                  <div className="text-slate-500">
+                    {s.description || 'No description'} ·{' '}
+                    <span className={s.is_active ? 'text-emerald-700 font-medium' : 'text-slate-400 font-medium'}>
+                      {s.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="secondary" onClick={() => setSourceModal({ ...s })}>Edit</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void toggleSourceActive(s)}>
+                    {s.is_active ? 'Deactivate' : 'Activate'}
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
         </Panel>
       </div>
@@ -401,6 +460,56 @@ export const CatalogSettingsPage: React.FC<{
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setStageModal(null)}>Cancel</Button>
               <Button onClick={() => void saveStage()}>Save Stage</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(productModal)} title={productModal?.id ? 'Edit Product' : 'Add Product'} onClose={() => setProductModal(null)} maxWidth="max-w-md">
+        {productModal && (
+          <div className="space-y-4">
+            <Field label="Product Name" required>
+              <input value={productModal.name} onChange={(e) => setProductModal({ ...productModal, name: e.target.value })} className={inputClass} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Code" required>
+                <input value={productModal.code} onChange={(e) => setProductModal({ ...productModal, code: e.target.value })} placeholder="e.g. HP-01" className={inputClass} />
+              </Field>
+              <Field label="Category">
+                <input value={productModal.category} onChange={(e) => setProductModal({ ...productModal, category: e.target.value })} placeholder="Term / Savings" className={inputClass} />
+              </Field>
+            </div>
+            <Field label="Description">
+              <textarea rows={2} value={productModal.description} onChange={(e) => setProductModal({ ...productModal, description: e.target.value })} className={inputClass} />
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={productModal.is_active} onChange={(e) => setProductModal({ ...productModal, is_active: e.target.checked })} className="h-4 w-4 accent-emerald-600" />
+              Active product
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setProductModal(null)}>Cancel</Button>
+              <Button onClick={() => void saveProduct()}>Save Product</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(sourceModal)} title={sourceModal?.id ? 'Edit Lead Source' : 'Add Lead Source'} onClose={() => setSourceModal(null)} maxWidth="max-w-md">
+        {sourceModal && (
+          <div className="space-y-4">
+            <Field label="Source Name" required>
+              <input value={sourceModal.name} onChange={(e) => setSourceModal({ ...sourceModal, name: e.target.value })} className={inputClass} />
+            </Field>
+            <Field label="Description">
+              <textarea rows={2} value={sourceModal.description} onChange={(e) => setSourceModal({ ...sourceModal, description: e.target.value })} className={inputClass} />
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={sourceModal.is_active} onChange={(e) => setSourceModal({ ...sourceModal, is_active: e.target.checked })} className="h-4 w-4 accent-emerald-600" />
+              Active lead source
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setSourceModal(null)}>Cancel</Button>
+              <Button onClick={() => void saveSource()}>Save Source</Button>
             </div>
           </div>
         )}

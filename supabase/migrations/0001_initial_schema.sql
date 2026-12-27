@@ -93,6 +93,72 @@ CREATE TRIGGER trg_validate_manager_role
   BEFORE INSERT OR UPDATE OF role, manager_do_id ON profiles
   FOR EACH ROW EXECUTE FUNCTION validate_manager_role();
 
+-- Validate target manager and active-lead mobile clashes BEFORE updating manager_do_id
+CREATE OR REPLACE FUNCTION validate_agent_team_move()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clash_code text;
+  v_target_active boolean;
+  v_target_role user_role;
+BEGIN
+  IF NEW.role = 'agent' AND NEW.manager_do_id IS DISTINCT FROM OLD.manager_do_id THEN
+    SELECT role, is_active INTO v_target_role, v_target_active
+    FROM profiles
+    WHERE id = NEW.manager_do_id;
+
+    IF v_target_role IS NULL OR v_target_role NOT IN ('do', 'master_admin') OR v_target_active IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'Target manager must be an active DO or Master Admin.';
+    END IF;
+
+    SELECT l_agent.lead_code INTO v_clash_code
+    FROM leads l_agent
+    JOIN leads l_team
+      ON l_team.team_owner_id = NEW.manager_do_id
+     AND l_team.mobile_number = l_agent.mobile_number
+     AND l_team.archived_at IS NULL
+     AND l_team.assigned_agent_id <> NEW.id
+    WHERE l_agent.assigned_agent_id = NEW.id
+      AND l_agent.archived_at IS NULL
+    LIMIT 1;
+
+    IF v_clash_code IS NOT NULL THEN
+      RAISE EXCEPTION 'Cannot move agent: active lead % clashes with a mobile number already in the target DO team. Reassign or archive that lead first.', v_clash_code;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_validate_agent_team_move
+  BEFORE UPDATE OF manager_do_id ON profiles
+  FOR EACH ROW EXECUTE FUNCTION validate_agent_team_move();
+
+-- Cascade leads.team_owner_id AFTER manager_do_id is updated so enforce_lead_stage_rules() sees the new manager
+CREATE OR REPLACE FUNCTION cascade_agent_team_move()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.role = 'agent' AND NEW.manager_do_id IS DISTINCT FROM OLD.manager_do_id THEN
+    UPDATE leads
+    SET team_owner_id = NEW.manager_do_id
+    WHERE assigned_agent_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_cascade_agent_team_move
+  AFTER UPDATE OF manager_do_id ON profiles
+  FOR EACH ROW EXECUTE FUNCTION cascade_agent_team_move();
+
 -- 4. Catalog tables: Products, Lead Sources, Configurable Stages
 CREATE TABLE products (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -222,14 +288,20 @@ BEGIN
       IF NEW.actual_annual_premium IS NULL OR NEW.actual_annual_premium <= 0 THEN
         RAISE EXCEPTION 'Actual annual premium must be greater than zero when stage is Won/Policy Issued.';
       END IF;
-      NEW.policy_issued_at := COALESCE(NEW.policy_issued_at, now());
-      NEW.issued_by_agent_id := COALESCE(NEW.issued_by_agent_id, NEW.assigned_agent_id);
-      NEW.closed_at := COALESCE(NEW.closed_at, now());
+      IF auth.uid() IS NOT NULL THEN
+        NEW.policy_issued_at := now();
+        NEW.issued_by_agent_id := NEW.assigned_agent_id;
+        NEW.closed_at := now();
+      ELSE
+        NEW.policy_issued_at := COALESCE(NEW.policy_issued_at, now());
+        NEW.issued_by_agent_id := COALESCE(NEW.issued_by_agent_id, NEW.assigned_agent_id);
+        NEW.closed_at := COALESCE(NEW.closed_at, now());
+      END IF;
     ELSIF v_new_cat = 'lost' THEN
       NEW.actual_annual_premium := NULL;
       NEW.policy_issued_at := NULL;
       NEW.issued_by_agent_id := NULL;
-      NEW.closed_at := COALESCE(NEW.closed_at, now());
+      NEW.closed_at := CASE WHEN auth.uid() IS NOT NULL THEN now() ELSE COALESCE(NEW.closed_at, now()) END;
     ELSE
       NEW.actual_annual_premium := NULL;
       NEW.policy_issued_at := NULL;
@@ -253,8 +325,13 @@ BEGIN
       IF NEW.actual_annual_premium IS NULL OR NEW.actual_annual_premium <= 0 THEN
         RAISE EXCEPTION 'Actual annual premium must be greater than zero when issuing a policy.';
       END IF;
-      NEW.policy_issued_at := COALESCE(NEW.policy_issued_at, now());
-      NEW.issued_by_agent_id := COALESCE(NEW.issued_by_agent_id, OLD.assigned_agent_id);
+      IF auth.uid() IS NOT NULL THEN
+        NEW.policy_issued_at := now();
+        NEW.issued_by_agent_id := OLD.assigned_agent_id;
+      ELSE
+        NEW.policy_issued_at := COALESCE(NEW.policy_issued_at, now());
+        NEW.issued_by_agent_id := COALESCE(NEW.issued_by_agent_id, OLD.assigned_agent_id);
+      END IF;
       NEW.closed_at := now();
     ELSIF v_new_cat = 'lost' THEN
       -- Moving from won -> lost clears issued credit so dynamic target actuals drop immediately
@@ -408,6 +485,7 @@ CREATE TRIGGER trg_followups_updated_at
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Touch leads.last_activity_at on note, visit, or follow-up update (Design rule #10)
+-- When called from the lead-insert initial follow-up trigger (pg_trigger_depth() > 1), preserve the lead's last_activity_at.
 CREATE OR REPLACE FUNCTION touch_lead_activity()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -415,7 +493,9 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  UPDATE leads SET last_activity_at = now() WHERE id = NEW.lead_id;
+  IF NOT (TG_TABLE_NAME = 'lead_followups' AND TG_OP = 'INSERT' AND pg_trigger_depth() > 1) THEN
+    UPDATE leads SET last_activity_at = now() WHERE id = NEW.lead_id;
+  END IF;
   IF TG_TABLE_NAME = 'lead_followups' THEN
     UPDATE leads
     SET next_followup_date = (
@@ -439,6 +519,26 @@ CREATE TRIGGER trg_visit_touches_lead
 CREATE TRIGGER trg_followup_touches_lead
   AFTER INSERT OR UPDATE ON lead_followups
   FOR EACH ROW EXECUTE FUNCTION touch_lead_activity();
+
+-- Mirror sandbox createLead behavior: automatically create initial pending follow-up row when next_followup_date is set on insert
+CREATE OR REPLACE FUNCTION create_initial_lead_followup()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.next_followup_date IS NOT NULL THEN
+    INSERT INTO lead_followups (lead_id, agent_id, scheduled_for, note, status)
+    VALUES (NEW.id, NEW.assigned_agent_id, NEW.next_followup_date, 'Initial scheduled follow-up', 'pending');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_create_initial_lead_followup
+  AFTER INSERT ON leads
+  FOR EACH ROW EXECUTE FUNCTION create_initial_lead_followup();
 
 -- 8. Meetings
 -- Design rule #13: Visible to requesting agent (requested_by), chosen recipient (requested_with), and Master Admin.

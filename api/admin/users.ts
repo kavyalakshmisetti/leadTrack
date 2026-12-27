@@ -56,7 +56,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
-    const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as RequestBody;
+    let body: RequestBody;
+    try {
+      body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as RequestBody;
+    } catch {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
     if (!body || !('action' in body)) {
       res.status(400).json({ error: 'Missing action field.' });
       return;
@@ -177,14 +183,52 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         res.status(403).json({ error: 'Only Master Admin can edit user profile assignments.' });
         return;
       }
+      const targetId = String(body.user_id || '').trim();
+      if (!targetId) {
+        res.status(400).json({ error: 'user_id is required.' });
+        return;
+      }
       const updates: Record<string, string | null> = {};
-      if (body.full_name) updates.full_name = body.full_name.trim();
-      if (body.phone !== undefined) updates.phone = body.phone ? body.phone.trim() : null;
-      if (body.manager_do_id !== undefined) updates.manager_do_id = body.manager_do_id;
+      if (body.full_name !== undefined) {
+        const cleanName = String(body.full_name).trim();
+        if (cleanName.length < 2) {
+          res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+          return;
+        }
+        updates.full_name = cleanName;
+      }
+      if (body.phone !== undefined) {
+        const cleanPhone = body.phone ? String(body.phone).trim() : '';
+        if (cleanPhone && !/^[6-9][0-9]{9}$/.test(cleanPhone)) {
+          res.status(400).json({ error: 'Phone must be a valid 10-digit Indian mobile number.' });
+          return;
+        }
+        updates.phone = cleanPhone || null;
+      }
+      if (body.manager_do_id !== undefined) {
+        if (body.manager_do_id !== null) {
+          const { data: mgr, error: mgrErr } = await admin
+            .from('profiles')
+            .select('id, role, is_active')
+            .eq('id', body.manager_do_id)
+            .single();
+          if (mgrErr || !mgr || !mgr.is_active || (mgr.role !== 'do' && mgr.role !== 'master_admin')) {
+            res.status(400).json({ error: 'Target manager must be an active DO or Master Admin.' });
+            return;
+          }
+        }
+        updates.manager_do_id = body.manager_do_id;
+      }
+      if (Object.keys(updates).length === 0) {
+        res.status(400).json({ error: 'No valid update fields provided.' });
+        return;
+      }
 
-      const { error: updErr } = await admin.from('profiles').update(updates).eq('id', body.user_id);
+      // Database trigger trg_cascade_agent_team_move enforces mobile clash check and cascades leads.team_owner_id atomically.
+      const { error: updErr } = await admin.from('profiles').update(updates).eq('id', targetId);
       if (updErr) {
-        res.status(400).json({ error: updErr.message });
+        const statusCode = /clash|cannot move/i.test(updErr.message) ? 409 : 400;
+        res.status(statusCode).json({ error: updErr.message });
         return;
       }
 

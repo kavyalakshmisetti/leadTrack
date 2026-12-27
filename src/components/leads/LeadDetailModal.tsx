@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { Phone, Edit3, CheckCircle2, CalendarClock, ArrowRightLeft } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Phone, Edit3, CheckCircle2, CalendarClock, ArrowRightLeft, Archive, RotateCcw } from 'lucide-react';
 import type { Profile } from '../../types/database';
-import type { ActivityTimelineItem, AppSnapshot, EnrichedLead } from '../../types/domain';
+import type { AppSnapshot, EnrichedLead } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
+import { buildCustomerActivityStory, filterActivityTimeline, type StoryFilterKind } from '../../lib/activityStory';
 import { formatINR, formatISTDate, formatISTDateTime, getTodayIST } from '../../lib/ist';
 import { useToast } from '../../hooks/useToast';
 import { Button, Field, inputClass, Modal } from '../ui/Primitives';
@@ -30,14 +31,37 @@ export const LeadDetailModal: React.FC<{
   const [meetingPurpose, setMeetingPurpose] = useState('');
   const [reassignAgentId, setReassignAgentId] = useState('');
   const [reassignReason, setReassignReason] = useState('');
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [timelineFilter, setTimelineFilter] = useState<StoryFilterKind>('all');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!lead) return;
+    setTab('timeline');
+    setTimelineFilter('all');
+    setStageId(lead.current_stage_id);
+    setActualPremium(lead.actual_annual_premium !== null ? String(lead.actual_annual_premium) : '');
+    setNoteText('');
+    setVisitLocation('');
+    setVisitSummary('');
+    setVisitOutcome('');
+    setFollowupDate(getTodayIST());
+    setFollowupNote('');
+    setMeetingWith('');
+    setMeetingAt('');
+    setMeetingPurpose('');
+    setReassignAgentId('');
+    setReassignReason('');
+    setArchiveOpen(false);
+    setArchiveReason('');
+  }, [lead?.id, lead?.current_stage_id, lead?.actual_annual_premium]);
 
   if (!lead) return null;
 
   const activeStages = snapshot.stages.filter((s) => s.is_active || s.id === lead.current_stage_id);
   const selectedStageObj = snapshot.stages.find((s) => s.id === (stageId || lead.current_stage_id));
   const profileMap = new Map(snapshot.profiles.map((p) => [p.id, p.full_name]));
-  const stageMap = new Map(snapshot.stages.map((s) => [s.id, s.name]));
 
   // Eligible meeting recipients: DO manager + Master Admin
   const meetingRecipients = snapshot.profiles.filter(
@@ -61,71 +85,21 @@ export const LeadDetailModal: React.FC<{
     .filter((f) => f.lead_id === lead.id)
     .sort((a, b) => b.scheduled_for.localeCompare(a.scheduled_for));
 
-  // Build unified activity timeline
-  const timeline: ActivityTimelineItem[] = [
-    ...snapshot.stageHistory
-      .filter((h) => h.lead_id === lead.id)
-      .map((h) => ({
-        id: h.id,
-        kind: (h.from_stage_id ? 'stage' : 'created') as ActivityTimelineItem['kind'],
-        title: h.from_stage_id
-          ? `Stage changed: ${stageMap.get(h.from_stage_id) ?? '—'} → ${stageMap.get(h.to_stage_id) ?? '—'}`
-          : `Lead created in ${stageMap.get(h.to_stage_id) ?? 'New'}`,
-        detail: h.reason || 'Recorded automatically by database trigger',
-        actorName: profileMap.get(h.changed_by) ?? 'User',
-        timestamp: h.changed_at,
-      })),
-    ...snapshot.notes
-      .filter((n) => n.lead_id === lead.id)
-      .map((n) => ({
-        id: n.id,
-        kind: 'note' as const,
-        title: 'Note added',
-        detail: n.content,
-        actorName: profileMap.get(n.author_id) ?? 'User',
-        timestamp: n.created_at,
-      })),
-    ...snapshot.visits
-      .filter((v) => v.lead_id === lead.id)
-      .map((v) => ({
-        id: v.id,
-        kind: 'visit' as const,
-        title: `Customer visit${v.location ? ` · ${v.location}` : ''}`,
-        detail: `${v.summary}${v.outcome ? ` (${v.outcome})` : ''}`,
-        actorName: profileMap.get(v.agent_id) ?? 'Agent',
-        timestamp: v.visited_at,
-      })),
-    ...snapshot.followups
-      .filter((f) => f.lead_id === lead.id)
-      .map((f) => ({
-        id: f.id,
-        kind: 'followup' as const,
-        title: `Follow-up (${f.status}) for ${formatISTDate(f.scheduled_for)}`,
-        detail: f.note || 'Scheduled follow-up',
-        actorName: profileMap.get(f.agent_id) ?? 'Agent',
-        timestamp: f.completed_at ?? f.updated_at,
-      })),
-    ...snapshot.meetings
-      .filter((m) => m.lead_id === lead.id)
-      .map((m) => ({
-        id: m.id,
-        kind: 'meeting' as const,
-        title: `Meeting request (${m.status}) with ${profileMap.get(m.requested_with) ?? 'Manager'}`,
-        detail: m.outcome ? `Outcome: ${m.outcome}` : m.decline_reason ? `Declined: ${m.decline_reason}` : m.purpose,
-        actorName: profileMap.get(m.requested_by) ?? 'Agent',
-        timestamp: m.completed_at ?? m.updated_at,
-      })),
-    ...snapshot.reassignments
-      .filter((r) => r.lead_id === lead.id)
-      .map((r) => ({
-        id: r.id,
-        kind: 'reassignment' as const,
-        title: `Reassigned: ${profileMap.get(r.from_agent_id) ?? 'Agent'} → ${profileMap.get(r.to_agent_id) ?? 'Agent'}`,
-        detail: r.reason || 'Inactivity timer & historical credit preserved',
-        actorName: profileMap.get(r.reassigned_by) ?? 'Manager',
-        timestamp: r.reassigned_at,
-      })),
-  ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  // Build unified Customer Activity Story & timeline
+  const story = buildCustomerActivityStory(lead, snapshot);
+  const { timeline, summary, countsByFilter } = story;
+  const visibleTimeline = filterActivityTimeline(timeline, timelineFilter);
+
+  const storyFilters: { key: StoryFilterKind; label: string }[] = [
+    { key: 'all', label: 'All' },
+    { key: 'stage', label: 'Stages' },
+    { key: 'visit', label: 'Visits' },
+    { key: 'note', label: 'Notes' },
+    { key: 'followup', label: 'Follow-ups' },
+    { key: 'meeting', label: 'Meetings' },
+    { key: 'reassignment', label: 'Reassignments' },
+    ...(lead.archived_at ? [{ key: 'archived' as const, label: 'Archive' }] : []),
+  ];
 
   const runAction = async (fn: () => Promise<void>, successMsg: string) => {
     setBusy(true);
@@ -140,16 +114,47 @@ export const LeadDetailModal: React.FC<{
     }
   };
 
-  const canReassign = viewer.role === 'master_admin' || viewer.role === 'do';
+  const canReassign = (viewer.role === 'master_admin' || viewer.role === 'do') && !lead.archived_at;
+  const canManageArchive = viewer.role === 'master_admin' || (viewer.role === 'do' && lead.team_owner_id === viewer.id);
+  const isArchived = Boolean(lead.archived_at);
 
   return (
+    <>
     <Modal
       open={Boolean(lead)}
       title={lead.customer_name}
-      subtitle={`${lead.lead_code} · ${lead.stageName} · ${lead.area}`}
+      subtitle={`${lead.lead_code} · ${lead.stageName} · ${lead.area}${isArchived ? ' · Archived' : ''}`}
       onClose={onClose}
       maxWidth="max-w-3xl"
     >
+      {isArchived && (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Archived lead</strong> — hidden from active lists and target counts. Complete history is preserved below.
+            {lead.archived_at && (
+              <div className="mt-0.5 text-amber-900">
+                Archived {formatISTDateTime(lead.archived_at)} by {profileMap.get(lead.archived_by ?? '') ?? 'Admin'}
+                {lead.archive_reason ? ` · Reason: ${lead.archive_reason}` : ''}
+              </div>
+            )}
+          </div>
+          {canManageArchive && (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runAction(async () => {
+                  await dataClient.restoreLead(viewer, lead.id);
+                }, 'Lead restored to active pipeline.')
+              }
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Restore Lead
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Quick Summary & Tap-to-Call */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="space-y-1 text-xs text-slate-600">
@@ -174,10 +179,10 @@ export const LeadDetailModal: React.FC<{
             <span>Agent: {lead.agentName}</span>
           </div>
           <div className={`text-xs font-medium ${lead.priority.tier === 'high' ? 'text-red-700' : lead.priority.tier === 'medium' ? 'text-amber-700' : 'text-slate-600'}`}>
-            {lead.priority.reason}
+            {isArchived ? 'Archived — excluded from follow-ups, stale alerts, and monthly targets.' : lead.priority.reason}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <a
             href={`tel:${lead.mobile_number}`}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] px-3 py-2 text-xs font-medium text-white hover:bg-[#047857] min-h-[38px]"
@@ -185,10 +190,18 @@ export const LeadDetailModal: React.FC<{
             <Phone className="h-3.5 w-3.5" />
             Call
           </a>
-          <Button variant="secondary" size="sm" onClick={() => onEdit(lead)}>
-            <Edit3 className="h-3.5 w-3.5" />
-            Edit
-          </Button>
+          {!isArchived && (
+            <Button variant="secondary" size="sm" onClick={() => onEdit(lead)}>
+              <Edit3 className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          )}
+          {canManageArchive && !isArchived && (
+            <Button variant="danger" size="sm" disabled={busy} onClick={() => setArchiveOpen(true)}>
+              <Archive className="h-3.5 w-3.5" />
+              Archive
+            </Button>
+          )}
         </div>
       </div>
 
@@ -196,9 +209,13 @@ export const LeadDetailModal: React.FC<{
       <div className="flex gap-1 overflow-x-auto py-3 border-b border-slate-200">
         {[
           { k: 'timeline', label: `Timeline (${timeline.length})` },
-          { k: 'stage', label: 'Stage' },
-          { k: 'log', label: 'Visit / Note / Follow-up' },
-          { k: 'meeting', label: 'Request Meeting' },
+          ...(!isArchived
+            ? [
+                { k: 'stage', label: 'Stage' },
+                { k: 'log', label: 'Visit / Note / Follow-up' },
+                { k: 'meeting', label: 'Request Meeting' },
+              ]
+            : []),
           ...(canReassign ? [{ k: 'reassign', label: 'Reassign' }] : []),
         ].map((item) => (
           <button
@@ -208,7 +225,7 @@ export const LeadDetailModal: React.FC<{
               setTab(item.k as typeof tab);
               if (item.k === 'stage') {
                 setStageId(lead.current_stage_id);
-                setActualPremium(lead.actual_annual_premium ? String(lead.actual_annual_premium) : '');
+                setActualPremium(lead.actual_annual_premium !== null ? String(lead.actual_annual_premium) : '');
               }
             }}
             className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
@@ -223,6 +240,29 @@ export const LeadDetailModal: React.FC<{
       <div className="pt-4">
         {tab === 'timeline' && (
           <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#0F172A]">Customer Activity Story</h3>
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  Last touch: {summary.lastTouchLabel}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700">{summary.narrative}</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 tabular-nums">
+                <span><strong className="text-slate-900">{summary.daysInPipeline}d</strong> in pipeline</span>
+                <span><strong className="text-slate-900">{summary.stageChanges}</strong> stage moves</span>
+                <span><strong className="text-slate-900">{summary.visitsCount}</strong> visits</span>
+                <span><strong className="text-slate-900">{summary.notesCount}</strong> notes</span>
+                <span><strong className="text-slate-900">{summary.meetingsCount}</strong> meetings</span>
+                {summary.reassignmentsCount > 0 && (
+                  <span><strong className="text-slate-900">{summary.reassignmentsCount}</strong> reassignments</span>
+                )}
+              </div>
+              <div className="text-[11px] font-medium text-slate-600">
+                Next step: <span className="text-slate-900">{summary.nextActionLabel}</span>
+              </div>
+            </div>
+
             {lead.initial_notes && (
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700">
                 <span className="font-semibold text-slate-900">Lead Notes: </span>
@@ -242,32 +282,63 @@ export const LeadDetailModal: React.FC<{
                         <span className="font-medium text-slate-900 tabular-nums">{formatISTDate(fu.scheduled_for)}</span>
                         <span className="text-slate-500 truncate">{fu.note}</span>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() => void runAction(() => dataClient.completeFollowup(lead.id, fu.id), 'Follow-up marked complete.')}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
-                        Done
-                      </Button>
+                      {!isArchived && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => void runAction(() => dataClient.completeFollowup(viewer, lead.id, fu.id), 'Follow-up marked complete.')}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                          Done
+                        </Button>
+                      )}
                     </div>
                   ))}
               </div>
             )}
 
-            <div className="divide-y divide-slate-100">
-              {timeline.map((ev) => (
-                <div key={ev.id} className="py-3 first:pt-0">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-900">{ev.title}</span>
-                    <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">{formatISTDateTime(ev.timestamp)}</span>
-                  </div>
-                  <p className="text-xs text-slate-600 mt-0.5">{ev.detail}</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">By {ev.actorName}</p>
-                </div>
-              ))}
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter timeline events">
+              {storyFilters.map((f) => {
+                const active = timelineFilter === f.key;
+                const count = countsByFilter[f.key];
+                return (
+                  <button
+                    key={f.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setTimelineFilter(f.key)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {f.label} <span className={`tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>({count})</span>
+                  </button>
+                );
+              })}
             </div>
+
+            {visibleTimeline.length === 0 ? (
+              <p className="py-4 text-xs text-slate-500">No events recorded for this filter yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {visibleTimeline.map((ev) => (
+                  <div key={ev.id} className="py-3 first:pt-0">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className={`text-sm font-medium ${ev.kind === 'archived' ? 'text-amber-800' : 'text-slate-900'}`}>
+                        {ev.title}
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">{formatISTDateTime(ev.timestamp)}</span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">{ev.detail}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">By {ev.actorName}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -464,5 +535,55 @@ export const LeadDetailModal: React.FC<{
         )}
       </div>
     </Modal>
+
+    <Modal
+      open={archiveOpen}
+      title={`Archive ${lead.customer_name}?`}
+      subtitle="Archived leads are hidden from normal lists and targets while preserving complete history."
+      onClose={() => {
+        setArchiveOpen(false);
+        setArchiveReason('');
+      }}
+      maxWidth="max-w-md"
+    >
+      <div className="space-y-4">
+        <Field label="Reason for Archiving" hint="Optional — recorded for audit visibility">
+          <textarea
+            rows={2}
+            value={archiveReason}
+            onChange={(e) => setArchiveReason(e.target.value)}
+            placeholder="e.g. Duplicate entry or entered by mistake"
+            className={inputClass}
+          />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setArchiveOpen(false);
+              setArchiveReason('');
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={busy}
+            onClick={() =>
+              void runAction(async () => {
+                await dataClient.archiveLead(viewer, lead.id, archiveReason);
+                setArchiveOpen(false);
+                setArchiveReason('');
+                onClose();
+              }, 'Lead archived. Full history preserved.')
+            }
+          >
+            <Archive className="h-4 w-4" />
+            Archive Lead
+          </Button>
+        </div>
+      </div>
+    </Modal>
+    </>
   );
 };

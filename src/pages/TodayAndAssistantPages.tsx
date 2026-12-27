@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Phone, ArrowRight, AlertTriangle, CalendarClock, Sparkles } from 'lucide-react';
 import type { Profile } from '../types/database';
 import type { AppSnapshot, EnrichedLead } from '../types/domain';
@@ -6,12 +6,16 @@ import { buildTodayActionList } from '../lib/priority';
 import { formatISTDate } from '../lib/ist';
 import { EmptyState, Panel } from '../components/ui/Primitives';
 
+type TodayFilter = 'all' | 'overdue' | 'today' | 'meetings' | 'stale';
+
 export const TodayPage: React.FC<{
   viewer: Profile;
   snapshot: AppSnapshot;
   enrichedLeads: EnrichedLead[];
   onSelectLeadId: (leadId: string) => void;
 }> = ({ viewer, snapshot, enrichedLeads, onSelectLeadId }) => {
+  const [filter, setFilter] = useState<TodayFilter>('all');
+
   const items = buildTodayActionList({
     leads: snapshot.leads,
     stages: snapshot.stages,
@@ -23,7 +27,48 @@ export const TodayPage: React.FC<{
   const overdueCount = items.filter((i) => i.category === 'overdue_followup').length;
   const dueTodayCount = items.filter((i) => i.category === 'today_followup').length;
   const meetingCount = items.filter((i) => i.category === 'meeting').length;
+  const staleCount = items.filter((i) => i.category === 'stale' || i.category === 'approaching_stale').length;
+
+  const filteredItems = items.filter((item) => {
+    if (filter === 'all') return true;
+    if (filter === 'overdue') return item.category === 'overdue_followup';
+    if (filter === 'today') return item.category === 'today_followup';
+    if (filter === 'meetings') return item.category === 'meeting';
+    return item.category === 'stale' || item.category === 'approaching_stale';
+  });
+
   const leadMap = new Map(enrichedLeads.map((l) => [l.id, l]));
+
+  const filterButtons: { key: TodayFilter; label: string; count: number }[] = [
+    { key: 'all', label: 'All', count: items.length },
+    { key: 'overdue', label: 'Overdue', count: overdueCount },
+    { key: 'today', label: 'Due Today', count: dueTodayCount },
+    { key: 'meetings', label: 'Meetings', count: meetingCount },
+    { key: 'stale', label: 'Stale Risk', count: staleCount },
+  ];
+
+  const emptyMessage: Record<TodayFilter, { title: string; description: string }> = {
+    all: {
+      title: 'All caught up for today!',
+      description: 'No overdue follow-ups, approaching stale leads, or pending meetings.',
+    },
+    overdue: {
+      title: 'No overdue follow-ups',
+      description: 'Every scheduled follow-up is up to date (IST).',
+    },
+    today: {
+      title: 'No follow-ups due today',
+      description: 'Check Overdue or Stale Risk for leads that need attention.',
+    },
+    meetings: {
+      title: 'No urgent meetings',
+      description: 'No pending, accepted, or rescheduled meetings due within the next 2 days.',
+    },
+    stale: {
+      title: 'No stale or at-risk leads',
+      description: 'All open assigned leads have recent activity within the 14-day window.',
+    },
+  };
 
   return (
     <div className="space-y-5">
@@ -34,24 +79,47 @@ export const TodayPage: React.FC<{
             Today
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            {overdueCount} overdue follow-ups · {dueTodayCount} due today · {meetingCount} upcoming meetings
+            {overdueCount} overdue · {dueTodayCount} due today · {meetingCount} meetings · {staleCount} stale risk
           </p>
         </div>
       </div>
 
-      {items.length === 0 ? (
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter today action items">
+        {filterButtons.map((btn) => {
+          const active = filter === btn.key;
+          return (
+            <button
+              key={btn.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setFilter(btn.key)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium min-h-[38px] transition-colors cursor-pointer ${
+                active
+                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>{btn.label}</span>
+              <span className={`tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>({btn.count})</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {filteredItems.length === 0 ? (
         <EmptyState
-          title="All caught up for today!"
-          description="No overdue follow-ups, approaching stale leads, or pending meetings."
+          title={emptyMessage[filter].title}
+          description={emptyMessage[filter].description}
         />
       ) : (
         <div className="space-y-2.5">
-          {items.map((item) => {
+          {filteredItems.map((item) => {
             const lead = leadMap.get(item.leadId);
             const urgentColor =
               item.category === 'overdue_followup'
                 ? 'text-red-700'
-                : item.category === 'stale'
+                : item.category === 'stale' || item.category === 'approaching_stale'
                 ? 'text-amber-700'
                 : item.category === 'meeting'
                 ? 'text-emerald-700'

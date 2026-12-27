@@ -6,10 +6,17 @@ export function buildPaceMetric(
   label: string,
   actual: number,
   target: number,
-  monthKey: string
+  monthKey: string,
+  now: Date = new Date()
 ): TargetPaceMetric {
-  const safeActual = Number.isFinite(actual) ? actual : 0;
-  const safeTarget = Number.isFinite(target) ? target : 0;
+  const safeActual = Number.isFinite(actual) ? Math.max(0, actual) : 0;
+  const safeTarget = Number.isFinite(target) ? Math.max(0, target) : 0;
+  const progress = getISTMonthProgress(monthKey, now);
+  const monthState: 'current' | 'past' | 'future' = progress.isPastMonth
+    ? 'past'
+    : progress.elapsedDays === 0
+    ? 'future'
+    : 'current';
 
   if (safeTarget <= 0) {
     return {
@@ -20,17 +27,48 @@ export function buildPaceMetric(
       achievementPct: 0,
       neededPerRemainingDay: 0,
       status: 'no_target',
+      monthState,
+      shortfall: 0,
     };
   }
 
-  const progress = getISTMonthProgress(monthKey);
+  const achievementPct = safePct(safeActual, safeTarget);
+  const shortfall = Math.max(0, safeTarget - safeActual);
+
+  if (monthState === 'past') {
+    return {
+      label,
+      actual: safeActual,
+      target: safeTarget,
+      expectedByToday: safeTarget,
+      achievementPct,
+      neededPerRemainingDay: 0,
+      status: safeActual >= safeTarget ? 'complete' : 'behind',
+      monthState,
+      shortfall,
+    };
+  }
+
+  if (monthState === 'future') {
+    const neededPerRemainingDay =
+      progress.totalDays > 0 ? Math.ceil(shortfall / progress.totalDays) : shortfall;
+    return {
+      label,
+      actual: safeActual,
+      target: safeTarget,
+      expectedByToday: 0,
+      achievementPct,
+      neededPerRemainingDay,
+      status: safeActual >= safeTarget ? 'complete' : safeActual > 0 ? 'ahead' : 'on_pace',
+      monthState,
+      shortfall,
+    };
+  }
+
   const ratio = progress.totalDays > 0 ? progress.elapsedDays / progress.totalDays : 0;
   const expectedByToday = Math.round(safeTarget * ratio);
-  const achievementPct = safePct(safeActual, safeTarget);
-  const remaining = Math.max(0, safeTarget - safeActual);
-  const neededPerRemainingDay = progress.remainingDays > 0
-    ? Math.ceil(remaining / progress.remainingDays)
-    : remaining;
+  const neededPerRemainingDay =
+    progress.remainingDays > 0 ? Math.ceil(shortfall / progress.remainingDays) : shortfall;
 
   let status: TargetPaceMetric['status'];
   if (safeActual >= safeTarget) {
@@ -51,19 +89,22 @@ export function buildPaceMetric(
     achievementPct,
     neededPerRemainingDay,
     status,
+    monthState,
+    shortfall,
   };
 }
 
 export function computeAgentOverallPace(
   target: MonthlyTarget | undefined,
   actuals: TargetActuals,
-  monthKey: string
+  monthKey: string,
+  now: Date = new Date()
 ): TargetPaceMetric[] {
   return [
-    buildPaceMetric('Leads Added', actuals.leads_added, target?.target_leads ?? 0, monthKey),
-    buildPaceMetric('Meetings Held', actuals.meetings_held, target?.target_meetings ?? 0, monthKey),
-    buildPaceMetric('Policies Issued', actuals.policies_issued, target?.target_policies ?? 0, monthKey),
-    buildPaceMetric('Actual Premium', actuals.actual_premium, target?.target_premium ?? 0, monthKey),
+    buildPaceMetric('Leads Added', actuals.leads_added, target?.target_leads ?? 0, monthKey, now),
+    buildPaceMetric('Meetings Held', actuals.meetings_held, target?.target_meetings ?? 0, monthKey, now),
+    buildPaceMetric('Policies Issued', actuals.policies_issued, target?.target_policies ?? 0, monthKey, now),
+    buildPaceMetric('Actual Premium', actuals.actual_premium, target?.target_premium ?? 0, monthKey, now),
   ];
 }
 
